@@ -344,11 +344,227 @@ window.__ModuleLoader__.load({
       return { state: s, effects };
     }
 
+    // ═════════════════════════════════════════════════════════════════════
+    // Client wiring (Task 7)
+    //
+    // Bridges the pure reducer to the host: a micro store around `advance`,
+    // the uiSession.sessionStatus subscription reduced to any-running/
+    // any-pending, the page input/visibility events, the 250ms tick clock,
+    // and the boot hydration over the two fetch routes. Every listener,
+    // timer, and store subscription is created inside `ctx.effect` and
+    // released by one cleanup. apply() registers the shell.overlay
+    // placeholder Task 8 replaces and never throws a missing service out of
+    // the overlay.
+    // ═════════════════════════════════════════════════════════════════════
+
+    // Browser-relative routes (ruling R5): the state envelope lives on the
+    // authenticated /api bridge; the data download stays an anonymous GET.
+    const DATA_URL = 'vibefit-assets/data/exercises.json';
+    const STATE_URL = 'api/vibefit/state';
+
+    const TICK_INTERVAL_MS = 250;
+    const GET_RETRIES = 3; // initial try + up to 3 retries
+    const RETRY_DELAY_MS = 1000;
+    const PUT_RETRIES = 1; // initial try + exactly 1 silent retry
+
+    const sleep = (ms) =>
+      new Promise((resolve) => {
+        setTimeout(resolve, ms);
+      });
+
+    /** GET json, retrying up to `retries` times after a `delayMs` pause;
+     * non-ok HTTP and network rejections both count as failures. */
+    async function fetchJsonRetrying(input, retries, delayMs) {
+      let lastError;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        try {
+          const response = await fetch(input);
+          if (!response.ok) {
+            throw new Error(`vibefit: GET ${input} → HTTP ${response.status}`);
+          }
+          return await response.json();
+        } catch (error) {
+          lastError = error;
+          if (attempt < retries) await sleep(delayMs);
+        }
+      }
+      throw lastError;
+    }
+
+    /** PUT the record envelope, retrying once and staying silent: a failed
+     * persistence must never surface into the UI or consoles. */
+    async function putStateRetrying(record) {
+      const body = JSON.stringify(record);
+      for (let attempt = 0; attempt <= PUT_RETRIES; attempt++) {
+        try {
+          const response = await fetch(STATE_URL, {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body,
+          });
+          if (!response.ok) {
+            throw new Error(`vibefit: PUT ${STATE_URL} → HTTP ${response.status}`);
+          }
+          return;
+        } catch {
+          if (attempt >= PUT_RETRIES) return; // silent retry policy, by design
+        }
+      }
+    }
+
+    /**
+     * createDispatcher({createState, advance}) → micro store
+     * `{subscribe, getSnapshot, dispatch, onEffect}`, the Task 8
+     * useSyncExternalStore surface. `subscribe` invokes the listener once
+     * immediately and returns the unsubscribe fn; `dispatch` runs the
+     * reducer with the injected clock (event.now wins, the wall clock
+     * otherwise) and emits every produced effect through `onEffect` before
+     * notifying listeners.
+     */
+    function createDispatcher({ createState, advance }) {
+      let state = createState();
+      const listeners = new Set();
+      const effectListeners = new Set();
+      return {
+        getSnapshot() {
+          return state;
+        },
+        subscribe(listener) {
+          listeners.add(listener);
+          listener();
+          return () => {
+            listeners.delete(listener);
+          };
+        },
+        dispatch(event, opts = {}) {
+          const now = Number.isFinite(event?.now) ? event.now : Date.now();
+          const result = advance(state, event, { ...opts, now });
+          state = result.state;
+          for (const effect of result.effects) {
+            for (const listener of [...effectListeners]) listener(effect);
+          }
+          for (const listener of [...listeners]) listener();
+          return result;
+        },
+        onEffect(listener) {
+          effectListeners.add(listener);
+          return () => {
+            effectListeners.delete(listener);
+          };
+        },
+      };
+    }
+
+    /**
+     * wireSession(ctx, store) — host session / input / tick subscriptions.
+     * - uiSession.sessionStatus → any-running/any-pending → 'session-status'
+     * - document keydown + pointerdown (passive) → 'input'
+     * - document visibilitychange → 'visibility'
+     * - 250ms interval → 'tick' with a fresh now per tick
+     * Everything is created inside ctx.effect and released by one cleanup.
+     * With no session-status observable the whole wiring is skipped (the
+     * overlay still mounts): a missing service never breaks the UI.
+     */
+    function wireSession(ctx, store) {
+      const sessionStatus = ctx.uiSession && ctx.uiSession.sessionStatus;
+      if (!sessionStatus || typeof sessionStatus.subscribe !== 'function') {
+        return () => {};
+      }
+      return ctx.effect(() => {
+        const onStatus = () => {
+          const snapshot = sessionStatus.getSnapshot();
+          let running = false;
+          let pending = false;
+          for (const status of snapshot.values()) {
+            if (status.running === true) running = true;
+            if (status.pendingInteraction !== undefined) pending = true;
+          }
+          store.dispatch({ type: 'session-status', running, pending });
+        };
+        const onInput = () => {
+          store.dispatch({ type: 'input' });
+        };
+        const onVisibility = () => {
+          store.dispatch({ type: 'visibility', visible: document.visibilityState === 'visible' });
+        };
+        const onTick = () => {
+          store.dispatch({ type: 'tick', now: Date.now() });
+        };
+
+        const unsubscribeStatus = sessionStatus.subscribe(onStatus);
+        document.addEventListener('keydown', onInput, { passive: true });
+        document.addEventListener('pointerdown', onInput, { passive: true });
+        document.addEventListener('visibilitychange', onVisibility);
+        const intervalId = setInterval(onTick, TICK_INTERVAL_MS);
+        return () => {
+          unsubscribeStatus();
+          document.removeEventListener('keydown', onInput);
+          document.removeEventListener('pointerdown', onInput);
+          document.removeEventListener('visibilitychange', onVisibility);
+          clearInterval(intervalId);
+        };
+      });
+    }
+
+    /**
+     * boot(ctx, store) — fetch hydration + persistence.
+     * GET both routes in parallel (each retried at most 3 times, 1s apart);
+     * once both settle, one 'hydrate' carries whichever succeeded. The same
+     * effect subscribes to the store-put effects and ships each record over
+     * the PUT route (one silent retry) until disposed.
+     */
+    function boot(ctx, store) {
+      return ctx.effect(() => {
+        let disposed = false;
+        const storePutOff = store.onEffect((effect) => {
+          if (effect.to === 'store' && effect.op === 'put' && effect.record) {
+            putStateRetrying(effect.record);
+          }
+        });
+        (async () => {
+          const [dataResult, stateResult] = await Promise.allSettled([
+            fetchJsonRetrying(DATA_URL, GET_RETRIES, RETRY_DELAY_MS),
+            fetchJsonRetrying(STATE_URL, GET_RETRIES, RETRY_DELAY_MS),
+          ]);
+          if (disposed) return;
+          store.dispatch({
+            type: 'hydrate',
+            data: dataResult.status === 'fulfilled' ? dataResult.value : undefined,
+            record: stateResult.status === 'fulfilled' ? stateResult.value : undefined,
+          });
+        })();
+        return () => {
+          disposed = true;
+          storePutOff();
+        };
+      });
+    }
+
+    // Task 8 replaces this placeholder with the real renderer; until then it
+    // mounts an inert div so the shell.overlay registration is verifiable.
+    function OverlayComponent() {
+      const React = require('react');
+      return React.createElement('div', { 'data-vibefit-placeholder': 'shell-overlay' });
+    }
+
     return {
       inject: ['slots', 'uiSession', 'locale'],
-      apply() {
-        // Task 7 wires the dispatcher, session/input/tick subscriptions and
-        // the shell.overlay registration here.
+      apply(ctx) {
+        // Guard rail: without the slots service there is no UI seat at all —
+        // leave before any subscription or fetch is created.
+        if (!ctx || !ctx.slots) return;
+        const store = createDispatcher({
+          createState: () => createInitialState({ now: Date.now() }),
+          advance,
+        });
+        wireSession(ctx, store);
+        boot(ctx, store);
+        ctx.slots.inject('shell.overlay', () =>
+          ctx.slots.register(
+            { name: 'shell.overlay', id: 'vibefit-wellness-overlay', order: 90 },
+            OverlayComponent,
+          ),
+        );
       },
       __test: {
         createInitialState,
@@ -356,6 +572,9 @@ window.__ModuleLoader__.load({
         pickUnfinished,
         currentStepIndex,
         formatCountdown,
+        createDispatcher,
+        wireSession,
+        boot,
       },
     };
   },

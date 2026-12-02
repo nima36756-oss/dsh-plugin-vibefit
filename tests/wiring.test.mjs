@@ -1,0 +1,677 @@
+// Client-side wiring tests (Task 7).
+//
+// wireSession, boot, createDispatcher and apply connect the Task 6 reducer
+// (seam `__test.advance / createInitialState`) to the host: the
+// uiSession.sessionStatus observable reduced to any-running/any-pending, the
+// page input/visibility events, the 250ms tick timer, the data/state fetch
+// boot, and the shell.overlay slot registration. Every dependency is a fake
+// injected through the vm sandbox — a publish-able session-status observable,
+// a fetch router that routes data/state URLs and records the call sequence,
+// a recording document, and step-able timers/clock — so nothing here touches
+// real network, real time, or a real DOM.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
+
+const CLIENT_PATH = fileURLToPath(new URL('../client.js', import.meta.url));
+
+// Browser-relative routes (ruling R5): public data download + /api state.
+const DATA_URL = 'vibefit-assets/data/exercises.json';
+const STATE_URL = 'api/vibefit/state';
+
+// ── deterministic local-day fixtures (noon-anchored, tz-robust) ──
+const pad2 = (n) => String(n).padStart(2, '0');
+const dayKeyOf = (ms) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+};
+const START_MS = (() => {
+  const d = new Date();
+  d.setHours(12, 0, 0, 0);
+  return d.getTime();
+})();
+const DAY_KEY = dayKeyOf(START_MS);
+
+// Minimal Task-2-shaped exercise library (hydrate stores it as-is).
+const DATA_FIXTURE = {
+  version: 1,
+  painDomains: [{ id: 'waist', name: '腰酸', sub: '腰椎减压', moves: ['waist_a'] }],
+  exercises: {
+    waist_a: {
+      id: 'waist_a',
+      domainId: 'waist',
+      zhName: '站立交扣上举侧腰拉伸',
+      gifId: 'waist_a',
+      timeline: { totalSec: 54.05, step2At: 7.55, step3At: 14.37, onboardingSec: 19.65, practiceEndSec: 50.05 },
+    },
+  },
+};
+
+// Host state envelope as GET api/vibefit/state returns it (ruling R5).
+const STATE_RECORD = (dayKey = DAY_KEY) => ({
+  version: 1,
+  dayKey,
+  completedDomains: ['waist_1'],
+  isMuted: false,
+});
+
+// vm-realm objects carry a foreign Object.prototype, so object comparisons
+// round-trip through JSON (same convention as core.test.mjs).
+const plain = (value) => JSON.parse(JSON.stringify(value));
+
+// ── sandbox loader ──
+
+function loadWiredClient(extras) {
+  const code = readFileSync(CLIENT_PATH, 'utf8');
+  let factory = null;
+  const sandbox = {
+    console,
+    window: {
+      __ModuleLoader__: {
+        load(spec) {
+          factory = spec.factory;
+        },
+      },
+    },
+    ...extras,
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(code, sandbox, { filename: CLIENT_PATH });
+  assert.equal(typeof factory, 'function', 'client.js registered its factory');
+  // The placeholder overlay component renders through the browser module
+  // table's react; faking createElement keeps the slot test element-level.
+  const fakeReact = {
+    createElement(type, props) {
+      return { type, props: props === undefined ? {} : { ...props } };
+    },
+  };
+  const fakeRequire = (name) => {
+    if (name === 'react') return fakeReact;
+    throw new Error(`wiring tests must not require('${name}')`);
+  };
+  const client = factory(fakeRequire);
+  if (!client || typeof client.apply !== 'function') {
+    throw new Error('client factory result missing apply');
+  }
+  if (!client.__test || typeof client.__test !== 'object') {
+    throw new Error('client factory exposed no __test seam');
+  }
+  return client;
+}
+
+// ── fakes ──
+
+// Step-able wall clock: Date.now() reads `state.now`; new Date(ms) still
+// formats any explicit epoch so day keys stay deterministic.
+function makeClock(startMs) {
+  const state = { now: startMs };
+  function FakeDate(...args) {
+    if (args.length > 0) return new globalThis.Date(args[0]);
+    return new globalThis.Date(state.now);
+  }
+  FakeDate.now = () => state.now;
+  FakeDate.parse = globalThis.Date.parse;
+  FakeDate.UTC = globalThis.Date.UTC;
+  return { state, FakeDate, set: (ms) => { state.now = ms; } };
+}
+
+// Self-capturing timers: handles recorded with their callbacks so tests step
+// them manually; a cleared handle is dead (never fired by the fake).
+function makeTimers() {
+  const intervals = [];
+  const timeouts = [];
+  let intervalSeq = 0;
+  let timeoutSeq = 0;
+  return {
+    intervals,
+    timeouts,
+    setInterval(fn, ms) {
+      const id = ++intervalSeq;
+      intervals.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearInterval(id) {
+      const entry = intervals.find((candidate) => candidate.id === id);
+      if (entry) entry.cleared = true;
+    },
+    setTimeout(fn, ms) {
+      const id = ++timeoutSeq;
+      timeouts.push({ id, fn, ms, cleared: false });
+      return id;
+    },
+    clearTimeout(id) {
+      const entry = timeouts.find((candidate) => candidate.id === id);
+      if (entry) entry.cleared = true;
+    },
+    liveIntervals() {
+      return intervals.filter((entry) => !entry.cleared);
+    },
+    pendingTimeouts() {
+      return timeouts.filter((entry) => !entry.cleared);
+    },
+    runPendingTimeouts() {
+      const pending = timeouts.filter((entry) => !entry.cleared);
+      for (const entry of pending) entry.cleared = true;
+      for (const entry of pending) entry.fn();
+    },
+  };
+}
+
+// Recording document with a settable visibilityState.
+function makeDocument() {
+  const byType = new Map();
+  return {
+    visibilityState: 'visible',
+    addEventListener(type, fn, options) {
+      const list = byType.get(type) ?? [];
+      list.push({ fn, options });
+      byType.set(type, list);
+    },
+    removeEventListener(type, fn) {
+      const list = byType.get(type) ?? [];
+      byType.set(type, list.filter((entry) => entry.fn !== fn));
+    },
+    fire(type) {
+      for (const entry of [...(byType.get(type) ?? [])]) entry.fn();
+    },
+    listeners(type) {
+      return [...(byType.get(type) ?? [])];
+    },
+  };
+}
+
+// Host-faithful session-status observable: subscribe registers without an
+// immediate notification; publish replaces the snapshot and notifies.
+function makeSessionStatus(initial = new Map()) {
+  let snapshot = new Map(initial);
+  const listeners = new Set();
+  const observable = {
+    getSnapshot() {
+      return snapshot;
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    publish(next) {
+      snapshot = new Map(next);
+      for (const listener of [...listeners]) listener();
+    },
+  };
+  Object.defineProperty(observable, 'listenerCount', {
+    get: () => listeners.size,
+    enumerable: true,
+  });
+  return observable;
+}
+
+const okJson = (value) => ({ ok: true, status: 200, json: async () => value });
+
+// URL-routed fetch fake: `calls` records the exact sequence; per-route
+// handlers receive the attempt number (GET) or the init (PUT) and return the
+// response (or a rejected promise) to steer failure/retry sequences.
+function makeFetchRouter({ onDataGet, onStateGet, onStatePut } = {}) {
+  const calls = [];
+  let dataGets = 0;
+  let stateGets = 0;
+  const router = {
+    calls,
+    get dataGetCount() {
+      return dataGets;
+    },
+    get stateGetCount() {
+      return stateGets;
+    },
+    async fetch(input, init) {
+      calls.push({ url: String(input), init });
+      const method = init && init.method ? String(init.method) : 'GET';
+      if (String(input) === DATA_URL) {
+        dataGets += 1;
+        const handler = onDataGet ?? (() => okJson(DATA_FIXTURE));
+        return handler(dataGets);
+      }
+      if (String(input) === STATE_URL) {
+        if (method === 'PUT') {
+          const handler = onStatePut ?? (() => ({ ok: true, status: 204 }));
+          return handler(init);
+        }
+        stateGets += 1;
+        const handler = onStateGet ?? (() => okJson(STATE_RECORD()));
+        return handler(stateGets);
+      }
+      throw new Error(`unexpected fetch URL: ${input}`);
+    },
+  };
+  return router;
+}
+
+// Recording ctx: slots.inject invokes its callback immediately (host
+// behavior verified in the conversation plugin), register records
+// {options, component}, and effect runs the callback eagerly while keeping
+// its cleanup under a disposer handle.
+function makeCtx({ sessionStatus, withSlots = true } = {}) {
+  const effects = [];
+  const slots = {
+    injectCalls: [],
+    registrations: [],
+    inject(area, callback) {
+      slots.injectCalls.push({ area, callback });
+      callback();
+    },
+    register(options, component) {
+      slots.registrations.push({ options, component });
+    },
+  };
+  const ctx = { slots, effects };
+  ctx.effect = (fn, key) => {
+    const cleanup = fn();
+    const entry = {
+      key,
+      cleanup: typeof cleanup === 'function' ? cleanup : () => {},
+      disposed: false,
+    };
+    effects.push(entry);
+    return () => {
+      if (!entry.disposed) {
+        entry.disposed = true;
+        entry.cleanup();
+      }
+    };
+  };
+  Object.defineProperty(ctx, 'uiSession', {
+    value: sessionStatus ? { sessionStatus } : undefined,
+    enumerable: true,
+  });
+  if (!withSlots) delete ctx.slots;
+  return ctx;
+}
+
+// One fresh sandbox per test so no fake leaks across cases.
+function freshClient(routerOptions = {}) {
+  const { state: clockState, FakeDate, set: setClock } = makeClock(START_MS);
+  const timers = makeTimers();
+  const doc = makeDocument();
+  const router = makeFetchRouter(routerOptions);
+  const client = loadWiredClient({
+    Date: FakeDate,
+    setInterval: timers.setInterval,
+    clearInterval: timers.clearInterval,
+    setTimeout: timers.setTimeout,
+    clearTimeout: timers.clearTimeout,
+    fetch: router.fetch,
+    document: doc,
+  });
+  return { client, seal: client.__test, clockState, setClock, timers, doc, router };
+}
+
+// Real store around the Task 6 reducer, plus a test-side dispatch recorder.
+function makeStore(seal, now) {
+  const store = seal.createDispatcher({
+    createState: () => seal.createInitialState({ now: now() }),
+    advance: seal.advance,
+  });
+  return store;
+}
+
+function recordEvents(store) {
+  const events = [];
+  const original = store.dispatch.bind(store);
+  store.dispatch = function recordedDispatch(event, opts) {
+    events.push(event);
+    return original(event, opts);
+  };
+  return events;
+}
+
+// flush pending microtask chains (async fakes resolve stepwise).
+const settle = async (rounds = 10) => {
+  for (let i = 0; i < rounds; i++) await Promise.resolve();
+};
+
+// ── cases (verbatim names from the Task 7 brief) ──
+
+test('status-running-maps-to-session-status-event', () => {
+  const env = freshClient();
+  const status = makeSessionStatus();
+  const ctx = makeCtx({ sessionStatus: status });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  const disposer = env.seal.wireSession(ctx, store);
+  assert.equal(status.listenerCount, 1, 'wireSession subscribes to sessionStatus');
+  assert.equal(env.timers.liveIntervals().length, 1, 'tick interval starts');
+  assert.equal(env.timers.liveIntervals()[0].ms, 250, 'tick interval is 250ms');
+  assert.equal(env.doc.listeners('keydown').length, 1, 'keydown listener attached');
+  assert.equal(env.doc.listeners('pointerdown').length, 1, 'pointerdown listener attached');
+  assert.equal(env.doc.listeners('visibilitychange').length, 1, 'visibilitychange listener attached');
+
+  status.publish(
+    new Map([['s1', { running: true, pendingInteraction: undefined, completionUnread: false }]]),
+  );
+  assert.deepEqual(plain(events.at(-1)), { type: 'session-status', running: true, pending: false });
+  assert.equal(store.getSnapshot().running, true, 'reducer state running ↔ any running session');
+  assert.equal(store.getSnapshot().pending, false);
+  disposer();
+});
+
+test('status-pending-maps-to-pending-true', () => {
+  const env = freshClient();
+  const status = makeSessionStatus();
+  const ctx = makeCtx({ sessionStatus: status });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  env.seal.wireSession(ctx, store);
+  status.publish(
+    new Map([
+      [
+        's1',
+        {
+          running: false,
+          pendingInteraction: { key: 'approve-1', kind: 'approval', sessionId: 's1' },
+          completionUnread: false,
+        },
+      ],
+    ]),
+  );
+  assert.deepEqual(plain(events.at(-1)), { type: 'session-status', running: false, pending: true });
+  assert.equal(store.getSnapshot().pending, true, 'pendingInteraction maps to pending: true');
+  assert.equal(store.getSnapshot().running, false);
+
+  // Approval resolves: both flags drop together.
+  status.publish(new Map([['s1', { running: false, pendingInteraction: undefined, completionUnread: false }]]));
+  assert.deepEqual(plain(events.at(-1)), { type: 'session-status', running: false, pending: false });
+  assert.equal(store.getSnapshot().pending, false);
+});
+
+test('keydown-publishes-input', () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  env.seal.wireSession(ctx, store);
+  env.setClock(START_MS + 4000);
+  env.doc.fire('keydown');
+  assert.deepEqual(plain(events.at(-1)), { type: 'input' });
+  assert.equal(store.getSnapshot().lastInputAt, START_MS + 4000, 'input stamps the injected clock');
+
+  assert.deepEqual(plain(env.doc.listeners('keydown')[0].options), { passive: true }, 'keydown is passive');
+  env.doc.fire('pointerdown');
+  assert.deepEqual(plain(events.at(-1)), { type: 'input' }, 'pointerdown publishes input too');
+  assert.deepEqual(plain(env.doc.listeners('pointerdown')[0].options), { passive: true }, 'pointerdown is passive');
+});
+
+test('visibilitychange-publishes-visibility', () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  env.seal.wireSession(ctx, store);
+  env.doc.visibilityState = 'hidden';
+  env.doc.fire('visibilitychange');
+  assert.deepEqual(plain(events.at(-1)), { type: 'visibility', visible: false });
+  assert.equal(store.getSnapshot().visible, false, 'hidden tab → visible false');
+
+  env.doc.visibilityState = 'visible';
+  env.doc.fire('visibilitychange');
+  assert.deepEqual(plain(events.at(-1)), { type: 'visibility', visible: true });
+  assert.equal(store.getSnapshot().visible, true);
+});
+
+test('interval-ticks-250ms', () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  env.seal.wireSession(ctx, store);
+  assert.equal(env.timers.liveIntervals().length, 1);
+  const tick = env.timers.liveIntervals()[0];
+  assert.equal(tick.ms, 250, 'interval registered at 250ms');
+
+  env.setClock(START_MS);
+  tick.fn();
+  assert.deepEqual(plain(events.at(-1)), { type: 'tick', now: START_MS });
+  assert.equal(store.getSnapshot().lastTickAt, START_MS);
+
+  // One now per tick — never a cached timestamp.
+  env.setClock(START_MS + 250);
+  tick.fn();
+  assert.deepEqual(plain(events.at(-1)), { type: 'tick', now: START_MS + 250 });
+  assert.equal(store.getSnapshot().lastTickAt, START_MS + 250);
+});
+
+test('boot-fetches-data-and-state', async () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: null });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  env.seal.boot(ctx, store);
+  assert.equal(env.router.calls.length, 2, 'boot issues both GETs at once');
+  assert.deepEqual(
+    env.router.calls.map((call) => call.url),
+    [DATA_URL, STATE_URL],
+    'data then state, browser-relative URLs',
+  );
+  assert.equal(env.router.calls[0].init, undefined, 'data GET is anonymous');
+  assert.equal(env.router.calls[1].init, undefined, 'state GET is anonymous');
+
+  await settle();
+  assert.equal(events.length, 1, 'exactly one hydrate after both fetches settle');
+  assert.deepEqual(plain(events[0]), {
+    type: 'hydrate',
+    data: DATA_FIXTURE,
+    record: STATE_RECORD(DAY_KEY),
+  });
+  const snapshot = store.getSnapshot();
+  assert.deepEqual(plain(snapshot.data), DATA_FIXTURE, 'library hydrated into state');
+  assert.deepEqual(plain(snapshot.record), STATE_RECORD(DAY_KEY), 'host envelope adopted');
+});
+
+test('boot-retries-on-state-failure-then-hydrates', async () => {
+  const env = freshClient({
+    onStateGet: (attempt) => {
+      if (attempt === 1) return { ok: false, status: 500, json: async () => ({}) };
+      return okJson(STATE_RECORD(DAY_KEY));
+    },
+  });
+  const ctx = makeCtx({ sessionStatus: null });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  env.seal.boot(ctx, store);
+  assert.equal(env.router.calls.length, 2, 'first round: data + state GET');
+  await settle();
+  assert.equal(env.router.stateGetCount, 1, 'state failed its first attempt');
+  assert.equal(events.length, 0, 'hydrate waits for the retry');
+  assert.equal(env.timers.pendingTimeouts().length, 1, 'retry delay scheduled');
+  assert.equal(env.timers.pendingTimeouts()[0].ms, 1000, 'retry delay is 1s');
+
+  env.timers.runPendingTimeouts();
+  await settle();
+  assert.equal(env.router.stateGetCount, 2, 'second state attempt after the 1s delay');
+  assert.deepEqual(
+    env.router.calls.map((call) => call.url),
+    [DATA_URL, STATE_URL, STATE_URL],
+    'the failed state GET is retried, data is not re-fetched',
+  );
+  assert.deepEqual(plain(events.at(-1)), {
+    type: 'hydrate',
+    data: DATA_FIXTURE,
+    record: STATE_RECORD(DAY_KEY),
+  });
+  assert.equal(env.router.dataGetCount, 1, 'data fetched exactly once');
+});
+
+test('store-put-effect-calls-put-state', async () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: null });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const bootDispose = env.seal.boot(ctx, store);
+  await settle();
+  assert.equal(env.router.calls.length, 2, 'hydration GETs done');
+
+  // A record change (mute flip) emits {to:'store',op:'put',record} — boot
+  // must ship that exact record over the PUT route.
+  store.dispatch({ type: 'toggle-mute' });
+  await settle();
+  const puts = env.router.calls.filter((call) => call.init && call.init.method === 'PUT');
+  assert.equal(puts.length, 1, 'one PUT for the record change');
+  assert.equal(puts[0].url, STATE_URL);
+  assert.equal(puts[0].init.method, 'PUT');
+  assert.equal(puts[0].init.headers['content-type'], 'application/json');
+  assert.deepEqual(
+    plain(JSON.parse(puts[0].init.body)),
+    plain(store.getSnapshot().record),
+    'PUT payload equals the effect record',
+  );
+  assert.equal(store.getSnapshot().record.isMuted, true, 'hydrated false flipped to true');
+
+  // Disposing boot unsubscribes the store-put channel: later changes persist
+  // nothing.
+  bootDispose();
+  store.dispatch({ type: 'toggle-mute' });
+  await settle();
+  const putsAfter = env.router.calls.filter((call) => call.init && call.init.method === 'PUT');
+  assert.equal(putsAfter.length, 1, 'disposed boot stops persisting store-put effects');
+});
+
+test('store-put-retries-once-silently', async () => {
+  let putAttempts = 0;
+  const env = freshClient({
+    onStatePut: () => {
+      putAttempts += 1;
+      if (putAttempts === 1) return Promise.reject(new Error('offline'));
+      return { ok: true, status: 204 };
+    },
+  });
+  const ctx = makeCtx({ sessionStatus: null });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  env.seal.boot(ctx, store);
+  await settle();
+
+  store.dispatch({ type: 'toggle-mute' });
+  await settle();
+  assert.equal(putAttempts, 2, 'failed PUT retried exactly once');
+  const bodies = env.router.calls
+    .filter((call) => call.init && call.init.method === 'PUT')
+    .map((call) => plain(JSON.parse(call.init.body)));
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(bodies[0], bodies[1], 'retry repeats the identical payload');
+  assert.equal(store.getSnapshot().record.isMuted, true, 'store state untouched by persistence');
+});
+
+test('dispose-removes-everything', () => {
+  const env = freshClient();
+  const status = makeSessionStatus();
+  const ctx = makeCtx({ sessionStatus: status });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  const disposer = env.seal.wireSession(ctx, store);
+  assert.equal(status.listenerCount, 1);
+  assert.equal(env.doc.listeners('keydown').length, 1);
+  assert.equal(env.doc.listeners('pointerdown').length, 1);
+  assert.equal(env.doc.listeners('visibilitychange').length, 1);
+  assert.equal(env.timers.liveIntervals().length, 1);
+
+  disposer();
+  assert.equal(status.listenerCount, 0, 'sessionStatus subscription released');
+  assert.equal(env.doc.listeners('keydown').length, 0, 'keydown listener removed');
+  assert.equal(env.doc.listeners('pointerdown').length, 0, 'pointerdown listener removed');
+  assert.equal(env.doc.listeners('visibilitychange').length, 0, 'visibilitychange listener removed');
+  assert.equal(env.timers.liveIntervals().length, 0, 'tick interval cleared');
+  assert.equal(ctx.effects.length, 1, 'exactly one effect was registered');
+  assert.equal(ctx.effects[0].disposed, true);
+
+  // Nothing after disposal produces a dispatch anymore.
+  const countBefore = events.length;
+  status.publish(new Map([['s1', { running: true, pendingInteraction: undefined, completionUnread: false }]]));
+  env.doc.fire('keydown');
+  env.doc.fire('pointerdown');
+  env.doc.fire('visibilitychange');
+  assert.equal(events.length, countBefore, 'no dispatch after dispose');
+});
+
+test('apply-early-returns-without-slots', async () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus(), withSlots: false });
+  env.client.apply(ctx);
+  await settle();
+  assert.equal(ctx.effects.length, 0, 'no effect registered without slots');
+  assert.equal(env.router.calls.length, 0, 'no boot fetch without slots');
+  assert.equal(env.timers.liveIntervals().length, 0, 'no tick timer without slots');
+  assert.equal(env.doc.listeners('keydown').length, 0, 'no keydown listener without slots');
+});
+
+test('apply-registers-shell-overlay', async () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  env.client.apply(ctx);
+
+  assert.equal(ctx.slots.injectCalls.length, 1, 'one slot area injected');
+  assert.equal(ctx.slots.injectCalls[0].area, 'shell.overlay');
+  assert.equal(typeof ctx.slots.injectCalls[0].callback, 'function');
+  assert.equal(ctx.slots.registrations.length, 1, 'the inject callback registered exactly once');
+  assert.deepEqual(plain(ctx.slots.registrations[0].options), {
+    name: 'shell.overlay',
+    id: 'vibefit-wellness-overlay',
+    order: 90,
+  });
+  const component = ctx.slots.registrations[0].component;
+  assert.equal(typeof component, 'function', 'placeholder component registered');
+  assert.deepEqual(plain(component()), {
+    type: 'div',
+    props: { 'data-vibefit-placeholder': 'shell-overlay' },
+  });
+
+  assert.equal(ctx.effects.length, 2, 'wiring + boot effects registered');
+  assert.equal(env.timers.liveIntervals().length, 1, 'wiring started the tick interval');
+  await settle();
+  assert.equal(env.router.calls.length, 2, 'boot hydration ran');
+});
+
+test('apply-registers-overlay-when-uiSession-missing', async () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: null });
+  env.client.apply(ctx); // must not throw
+
+  assert.equal(ctx.slots.registrations.length, 1, 'overlay still registered without uiSession');
+  assert.deepEqual(plain(ctx.slots.registrations[0].options), {
+    name: 'shell.overlay',
+    id: 'vibefit-wellness-overlay',
+    order: 90,
+  });
+  assert.equal(ctx.effects.length, 1, 'session/input/tick wiring skipped, boot still on');
+  assert.equal(env.timers.liveIntervals().length, 0, 'no tick interval without uiSession');
+  assert.equal(env.doc.listeners('keydown').length, 0, 'no input listeners without uiSession');
+  await settle();
+  assert.equal(env.router.calls.length, 2, 'boot hydration still runs without uiSession');
+});
+
+test('dispatcher-subscribe-calls-once-and-unsubscribes', () => {
+  const env = freshClient();
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const calls = [];
+  const unsubscribe = store.subscribe(() => calls.push(store.getSnapshot()));
+  assert.equal(calls.length, 1, 'subscribe invokes the listener once immediately');
+
+  const first = store.getSnapshot();
+  assert.equal(store.getSnapshot(), first, 'getSnapshot is identity-stable between dispatches');
+  store.dispatch({ type: 'toggle-hub' });
+  assert.equal(calls.length, 2, 'each dispatch notifies subscribers');
+  assert.notEqual(store.getSnapshot(), first, 'dispatch publishes a fresh snapshot');
+  assert.equal(store.getSnapshot().viewMode, 'hub');
+
+  unsubscribe();
+  store.dispatch({ type: 'toggle-hub' });
+  assert.equal(calls.length, 2, 'unsubscribe stops notifications');
+  assert.equal(store.getSnapshot().viewMode, 'pill');
+});
