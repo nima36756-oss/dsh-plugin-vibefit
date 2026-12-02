@@ -1,0 +1,24 @@
+{
+  "meta": {
+    "title": "VibeFit 工位放松",
+    "description": "等待时在覆盖层弹出工位放松跟练，内置默认静音的女声教练，覆盖五大久坐痛点。",
+    "detail": "docs/DETAIL.md"
+  },
+  "pill": {
+    "pillIdle": "工位放松",
+    "pillDone": "今日已放松"
+  },
+  "hub": {
+    "hubTitle": "选择一个动作开始放松",
+    "domainDone": "✓ 已完成",
+    "close": "关闭"
+  },
+  "practice": {
+    "countdownHint": "后进入纯净跟练",
+    "skip": "跳过要点 →",
+    "immersing": "纯净跟练",
+    "muteOn": "静音",
+    "muteOff": "取消静音",
+    "helpHint": "速览要点"
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "meta": {
+    "title": "VibeFit desk break",
+    "description": "Shows a guided desk-stretch break in the overlay while DeepSeek Harness thinks, with a built-in, muted-by-default voice coach covering five daily pain points.",
+    "detail": "docs/DETAIL.md"
+  },
+  "pill": {
+    "pillIdle": "Desk break",
+    "pillDone": "Done for today"
+  },
+  "hub": {
+    "hubTitle": "Choose a move to begin",
+    "domainDone": "✓ Done",
+    "close": "Close"
+  },
+  "practice": {
+    "countdownHint": "until guided practice",
+    "skip": "Skip intro →",
+    "immersing": "Guided practice",
+    "muteOn": "Mute",
+    "muteOff": "Unmute",
+    "helpHint": "Recap key points"
+  }
+}
