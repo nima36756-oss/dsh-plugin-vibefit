@@ -327,6 +327,47 @@ test('inflight-dedup', async (t) => {
   assert.deepEqual(await listDir(cacheDir), ['shoulder_1.gif']);
 });
 
+test('inflight-rejection-cleans-up-and-next-call-retries', async (t) => {
+  const baseDir = await mkTmp(t, 'retry');
+  const blockerFile = path.join(baseDir, 'blocker');
+  await fsp.writeFile(blockerFile, 'x');
+  const badCacheDir = path.join(blockerFile, 'cache'); // parent is a regular file -> mkdir rejects (ENOTDIR)
+  const goodCacheDir = path.join(baseDir, 'cache');
+
+  const spec = gifs.resolveGifSpec('waist_1', data);
+  const gifUrl = `${spec.bases[0]}/gifs/waist_1.gif`;
+  const { fetchImpl, calls } = fakeFetch(async (url) => {
+    if (url === gifUrl) return okGif(GIF_BYTES);
+    if (spec.bases.some((b) => url.startsWith(`${b}/`))) {
+      return okJson([{ name: spec.exactNames[0], equipment: 'body weight', gifUrl }]);
+    }
+    return notFound();
+  });
+  const inflight = new Map();
+  const opts = { id: 'waist_1', spec, fetchImpl, inflight, now: new Date(1700000000000) };
+
+  // First attempt: the network round-trip succeeds but the cache write fails
+  // at the fs layer, so the promise rejects.
+  await assert.rejects(
+    Promise.resolve(gifs.fetchGifCached({ ...opts, cacheDir: badCacheDir })),
+    { code: 'ENOTDIR' },
+  );
+  const indexBefore = calls.filter((c) => c !== gifUrl).length;
+  const gifBefore = calls.filter((c) => c === gifUrl).length;
+  assert.equal(indexBefore, 1);
+  assert.equal(gifBefore, 1);
+
+  // Second attempt with a writable cacheDir and the SAME inflight Map must
+  // retry for real: fetchImpl is invoked again and the fetch succeeds.
+  const second = await gifs.fetchGifCached({ ...opts, cacheDir: goodCacheDir });
+  assert.equal(second.ok, true);
+  assert.equal(second.source, 'network');
+  assert.ok(Buffer.from(second.bytes).equals(Buffer.from(GIF_BYTES)));
+  assert.equal(calls.filter((c) => c !== gifUrl).length, indexBefore + 1, 'index refetched after rejection');
+  assert.equal(calls.filter((c) => c === gifUrl).length, gifBefore + 1, 'gif refetched after rejection');
+  assert.deepEqual(await listDir(goodCacheDir), ['waist_1.gif']);
+});
+
 test('trim-removes-oldest-until-under-cap', async (t) => {
   const dir = await mkTmp(t, 'trim');
   const write = async (name, size, ageMs) => {
