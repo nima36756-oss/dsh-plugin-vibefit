@@ -516,7 +516,14 @@ window.__ModuleLoader__.load({
     function boot(ctx, store) {
       return ctx.effect(() => {
         let disposed = false;
+        // Gate: no PUT may reach the wire before hydration settles — the
+        // placeholder envelope built at store creation must never be
+        // persisted (reviewer Important fix). The flag flips right BEFORE
+        // the hydrate dispatch so reducer-emitted put effects on the hydrate
+        // event itself (e.g. day rollover) keep passing.
+        let hydrated = false;
         const storePutOff = store.onEffect((effect) => {
+          if (!hydrated) return;
           if (effect.to === 'store' && effect.op === 'put' && effect.record) {
             putStateRetrying(effect.record);
           }
@@ -527,6 +534,7 @@ window.__ModuleLoader__.load({
             fetchJsonRetrying(STATE_URL, GET_RETRIES, RETRY_DELAY_MS),
           ]);
           if (disposed) return;
+          hydrated = true;
           store.dispatch({
             type: 'hydrate',
             data: dataResult.status === 'fulfilled' ? dataResult.value : undefined,

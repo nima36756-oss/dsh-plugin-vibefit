@@ -568,6 +568,54 @@ test('store-put-retries-once-silently', async () => {
   assert.equal(store.getSnapshot().record.isMuted, true, 'store state untouched by persistence');
 });
 
+test('store-put-gated-until-hydrate', async () => {
+  const env = freshClient({
+    onStateGet: (attempt) => {
+      if (attempt === 1) return { ok: false, status: 500, json: async () => ({}) };
+      return okJson(STATE_RECORD(DAY_KEY));
+    },
+  });
+  const ctx = makeCtx({ sessionStatus: null });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+  env.seal.boot(ctx, store);
+  await settle();
+  assert.equal(env.router.stateGetCount, 1, 'state entered its 1s retry window');
+
+  // Pre-hydrate record change (placeholder envelope): must NOT hit the wire.
+  store.dispatch({ type: 'toggle-mute' });
+  await settle();
+  assert.equal(
+    env.router.calls.filter((call) => call.init && call.init.method === 'PUT').length,
+    0,
+    'no PUT before hydration settles, not even for a record-mutating event',
+  );
+  assert.equal(env.timers.pendingTimeouts().length, 1, 'state retry still pending');
+
+  // Step the 1s retry: both GETs succeed and hydrate dispatches.
+  env.timers.runPendingTimeouts();
+  await settle();
+  assert.equal(env.router.stateGetCount, 2, 'second state attempt after the delay');
+  assert.deepEqual(plain(events.at(-1)), {
+    type: 'hydrate',
+    data: DATA_FIXTURE,
+    record: STATE_RECORD(DAY_KEY),
+  });
+
+  // Post-hydrate record change: persists normally.
+  store.dispatch({ type: 'toggle-mute' });
+  await settle();
+  const puts = env.router.calls.filter((call) => call.init && call.init.method === 'PUT');
+  assert.equal(puts.length, 1, 'first PUT only after hydration');
+  assert.equal(puts[0].url, STATE_URL);
+  assert.deepEqual(
+    plain(JSON.parse(puts[0].init.body)),
+    plain(store.getSnapshot().record),
+    'payload equals the hydrated record',
+  );
+  assert.equal(store.getSnapshot().record.isMuted, true, 'hydrated false flipped to true');
+});
+
 test('dispose-removes-everything', () => {
   const env = freshClient();
   const status = makeSessionStatus();
