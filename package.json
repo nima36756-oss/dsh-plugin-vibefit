@@ -1,24 +1,36 @@
 {
   "name": "dsh-plugin-vibefit",
-  "version": "1.0.1",
-  "description": "Real-video & continuous exercise animation micro-rehab coach for DeepSeek Harness waiting windows (shell.overlay).",
+  "version": "1.0.0",
+  "description": "Waiting-window desk relaxation coach for DeepSeek Harness (shell.overlay)",
   "type": "module",
   "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
   "files": [
     "index.js",
     "client.js",
+    "lib",
+    "data",
+    "assets/audio",
     "cordis.patch.yml",
-    "assets",
-    "scripts",
+    "locale",
+    "icon.svg",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "docs"
   ],
   "scripts": {
-    "download-media": "node ./scripts/download-media.mjs"
+    "test": "node --test tests/"
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.2.0-rc.1"
+    "dsh": ">=0.2.2-rc.3"
   },
   "keywords": [
     "dsh",
@@ -35,21 +47,16 @@
     },
     "client": {
       "platform": "web",
+      "immediately": true,
       "inject": [
-        "slots",
-        "sessions",
-        "locale"
-      ],
-      "external": [],
-      "immediately": false
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-session"
+      ]
     }
   },
-  "exports": {
-    ".": "./index.js",
-    "./client": "./client.js",
-    "./assets/*": "./assets/*",
-    "./cordis.patch.yml": "./cordis.patch.yml",
-    "./package.json": "./package.json"
-  },
-  "license": "MIT"
+  "license": "MIT",
+  "devDependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
 }
