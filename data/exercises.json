@@ -1,0 +1,578 @@
+{
+  "version": 1,
+  "graceSeconds": 8,
+  "idleSeconds": 3.5,
+  "autoCloseDelayMs": 850,
+  "jsdelivrBases": [
+    "https://cdn.jsdelivr.net/gh/JahelCuadrado/ExerciseGymGifsDB@v1.1.0",
+    "https://cdn.jsdelivr.net/gh/JahelCuadrado/ExerciseGymGifsDB@main"
+  ],
+  "blockedWords": [
+    "dumbbell",
+    "barbell",
+    "cable",
+    "machine",
+    "kettlebell",
+    "band",
+    "smith",
+    "ez-bar",
+    "ez barbell",
+    "lever",
+    "leverage",
+    "ball",
+    "bosu",
+    "weighted",
+    "assisted",
+    "roller",
+    "rope",
+    "trx",
+    "suspension",
+    "towel",
+    "partner",
+    "plate",
+    "lying",
+    "lie on",
+    "floor",
+    "ground",
+    "mat",
+    "kneel",
+    "all fours",
+    "plank",
+    "push-up",
+    "push up",
+    "bench",
+    "incline",
+    "decline",
+    "hang",
+    "jump",
+    "hop",
+    "burpee",
+    "lunge",
+    "squat",
+    "sit-up",
+    "crunch",
+    "deadlift",
+    "row",
+    "pole",
+    "rack"
+  ],
+  "painDomains": [
+    {
+      "id": "waist",
+      "name": "腰酸",
+      "sub": "腰椎与侧腰减压",
+      "moves": [
+        "waist_1",
+        "waist_2"
+      ]
+    },
+    {
+      "id": "shoulder",
+      "name": "肩周疼",
+      "sub": "颈侧与肩胛松解",
+      "moves": [
+        "shoulder_1",
+        "shoulder_2"
+      ]
+    },
+    {
+      "id": "finger",
+      "name": "手指僵硬",
+      "sub": "指屈肌与腕管滑润",
+      "moves": [
+        "finger_1",
+        "finger_2"
+      ]
+    },
+    {
+      "id": "leg",
+      "name": "腿僵硬",
+      "sub": "小腿静脉回流泵血",
+      "moves": [
+        "leg_1",
+        "leg_2"
+      ]
+    },
+    {
+      "id": "eye",
+      "name": "眼睛干涩",
+      "sub": "远眺与掌心温敷",
+      "moves": [
+        "eye_1",
+        "eye_2"
+      ]
+    }
+  ],
+  "exercises": {
+    "waist_1": {
+      "id": "waist_1",
+      "domainId": "waist",
+      "domainName": "腰酸",
+      "zhName": "站立交扣上举侧腰拉伸",
+      "postureTag": "推椅站立",
+      "gifId": "waist_1",
+      "endpoints": [
+        "/api/en/categories/stretching.json",
+        "/api/en/muscles/spine.json",
+        "/api/en/muscles/lats.json"
+      ],
+      "exactNames": [
+        "dynamic back stretch",
+        "standing lateral stretch",
+        "standing side stretch"
+      ],
+      "timeline": {
+        "step2At": 7.55,
+        "step3At": 14.37,
+        "onboardingSec": 19.65,
+        "practiceEndSec": 50.05,
+        "totalSec": 53.84
+      },
+      "practice": {
+        "mode": "hold",
+        "unilateral": true,
+        "reps": 2,
+        "moveSec": 4,
+        "holdSec": 8,
+        "relaxSec": 3.2
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 起立准备",
+          "title": "推开椅子站直，双手十指交扣举过头顶",
+          "detail": "双脚与肩同宽踩稳工位旁地面，手臂向上自然伸展，先把久坐塌陷的脊柱向上拔长。"
+        },
+        {
+          "tag": "2 / 3 · 发力与酸胀点",
+          "title": "呼气向一侧慢慢弯腰，拉开对侧肋骨与腰眼",
+          "detail": "顺着示范轨迹侧倾躯干，直到侧面肋骨下方至腰际出现温和的牵拉酸胀感，定格保持 8 秒。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "骨盆稳在正中别扭胯，双肩放松别耸起",
+          "detail": "身体像夹在两块玻璃之间纯侧向弯曲，不要往前塌腰，左右两侧各做 1 组深度拉伸。"
+        }
+      ]
+    },
+    "waist_2": {
+      "id": "waist_2",
+      "domainId": "waist",
+      "domainName": "腰酸",
+      "zhName": "站立骨盆后倾松解下腰",
+      "postureTag": "推椅站立",
+      "gifId": "waist_2",
+      "endpoints": [
+        "/api/en/categories/stretching.json",
+        "/api/en/muscles/spine.json",
+        "/api/en/muscles/abs.json"
+      ],
+      "exactNames": [
+        "standing pelvic tilt",
+        "spine stretch"
+      ],
+      "timeline": {
+        "step2At": 6.55,
+        "step3At": 13.45,
+        "onboardingSec": 22.24,
+        "practiceEndSec": 52.64,
+        "totalSec": 56.43
+      },
+      "practice": {
+        "mode": "hold",
+        "unilateral": false,
+        "reps": 2,
+        "moveSec": 4,
+        "holdSec": 8,
+        "relaxSec": 3.2
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 起立准备",
+          "title": "推开椅子站到桌旁，双脚分开膝盖微弯",
+          "detail": "双手轻轻叉在腰胯两侧骨头上，上半身保持自然直立，卸掉久坐腰椎间盘的垂直挤压。"
+        },
+        {
+          "tag": "2 / 3 · 发力与酸胀点",
+          "title": "呼气轻收小腹，把尾骨轻轻往前卷平下腰",
+          "detail": "感受原本僵硬反弓的下腰背被温柔推平拉长，深层腰方肌与竖脊肌逐渐松开。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "动作幅度小而轻柔，切忌憋气或猛顶胯部",
+          "detail": "只动骨盆和下腰段，胸口与肩膀保持放松不动，定格期间保持顺畅呼吸。"
+        }
+      ]
+    },
+    "shoulder_1": {
+      "id": "shoulder_1",
+      "domainId": "shoulder",
+      "domainName": "肩周疼",
+      "zhName": "站立扶头颈侧斜方肌拉伸",
+      "postureTag": "推椅站立",
+      "gifId": "shoulder_1",
+      "endpoints": [
+        "/api/en/muscles/levator-scapulae.json",
+        "/api/en/categories/stretching.json"
+      ],
+      "exactNames": [
+        "side push neck stretch",
+        "neck side stretch"
+      ],
+      "timeline": {
+        "step2At": 7.85,
+        "step3At": 17.09,
+        "onboardingSec": 23.14,
+        "practiceEndSec": 53.54,
+        "totalSec": 57.33
+      },
+      "practice": {
+        "mode": "hold",
+        "unilateral": true,
+        "reps": 2,
+        "moveSec": 4,
+        "holdSec": 8,
+        "relaxSec": 3.2
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 起立准备",
+          "title": "推开椅子站直，一手越过头顶轻搭对侧耳上方",
+          "detail": "双脚站稳，另一只手臂自然垂在身侧并主动往下沉肩，下巴微收不仰头。"
+        },
+        {
+          "tag": "2 / 3 · 发力与酸胀点",
+          "title": "呼气用手掌轻带头偏向同侧肩，拉通脖根至肩头",
+          "detail": "借助手掌自然重量轻轻引导，感受对侧脖子根部到肩峰连线（上斜方肌）温和酸胀。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "对侧肩膀千万别跟着耸起，严禁用力硬掰脖子",
+          "detail": "只拉到舒适微酸的程度即可，若手指有发麻感立即减小幅度，左右两侧各做 1 次。"
+        }
+      ]
+    },
+    "shoulder_2": {
+      "id": "shoulder_2",
+      "domainId": "shoulder",
+      "domainName": "肩周疼",
+      "zhName": "站立前推展背松解肩胛缝",
+      "postureTag": "推椅站立",
+      "gifId": "shoulder_2",
+      "endpoints": [
+        "/api/en/muscles/upper-back.json",
+        "/api/en/categories/stretching.json"
+      ],
+      "exactNames": [
+        "upper back stretch",
+        "above head chest stretch"
+      ],
+      "timeline": {
+        "step2At": 6.06,
+        "step3At": 12.99,
+        "onboardingSec": 20.72,
+        "practiceEndSec": 51.12,
+        "totalSec": 54.91
+      },
+      "practice": {
+        "mode": "hold",
+        "unilateral": false,
+        "reps": 2,
+        "moveSec": 4,
+        "holdSec": 8,
+        "relaxSec": 3.2
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 起立准备",
+          "title": "推开椅子站到桌旁，双手在胸前十指交扣",
+          "detail": "翻转掌心朝向正前方（或双臂前伸交扣），双膝微松，准备把紧缩的肩背推展开。"
+        },
+        {
+          "tag": "2 / 3 · 发力与酸胀点",
+          "title": "呼气双臂向前推远并微拱上背，拉开肩胛骨缝",
+          "detail": "想象怀抱一棵大树，把两片肩胛骨向左右两侧推开，精准释放膏肓区与肩周后侧酸痛。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "肩膀往下沉远离耳朵，靠胸椎后拱而非弯下腰",
+          "detail": "定格保持时把气深深吸进后背肩胛骨之间，每次呼气让后背再松开一分。"
+        }
+      ]
+    },
+    "finger_1": {
+      "id": "finger_1",
+      "domainId": "finger",
+      "domainName": "手指僵硬",
+      "zhName": "站立伸臂扳五指屈肌牵伸",
+      "postureTag": "推椅站立",
+      "gifId": "finger_1",
+      "endpoints": [
+        "/api/en/muscles/forearms.json",
+        "/api/en/categories/stretching.json"
+      ],
+      "exactNames": [
+        "side wrist pull stretch",
+        "wrist ulnar deviator and extensor stretch"
+      ],
+      "timeline": {
+        "step2At": 8.39,
+        "step3At": 16.21,
+        "onboardingSec": 24.5,
+        "practiceEndSec": 54.9,
+        "totalSec": 58.69
+      },
+      "practice": {
+        "mode": "hold",
+        "unilateral": true,
+        "reps": 2,
+        "moveSec": 4,
+        "holdSec": 8,
+        "relaxSec": 3.2
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 起立准备",
+          "title": "推开椅子站立，一侧手臂平举伸直，另一手包住五指",
+          "detail": "离开鼠标键盘站直，前伸手臂手肘完全打直，对侧手掌包住手指（尽量连同大拇指侧一起带住）。"
+        },
+        {
+          "tag": "2 / 3 · 发力与酸胀点",
+          "title": "呼气把五指缓慢往回轻扳，拉通掌心手指根与小臂",
+          "detail": "精准牵拉长时间敲键盘蜷缩的指屈肌腱与腕管筋膜，手掌心到小臂有清晰酸胀感即为到位。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "前伸手臂手肘必须保持伸直，切忌屈肘泄力或暴力猛掰",
+          "detail": "屈肘会让牵伸效果减半；保持温和持续牵拉 8 秒后换另一只手。"
+        }
+      ]
+    },
+    "finger_2": {
+      "id": "finger_2",
+      "domainId": "finger",
+      "domainName": "手指僵硬",
+      "zhName": "站立五指张握与双腕环绕",
+      "postureTag": "推椅站立",
+      "gifId": "finger_2",
+      "endpoints": [
+        "/api/en/muscles/forearms.json"
+      ],
+      "exactNames": [
+        "wrist circles"
+      ],
+      "timeline": {
+        "step2At": 8.11,
+        "step3At": 16.68,
+        "onboardingSec": 23.46,
+        "practiceEndSec": 49.86,
+        "totalSec": 53.65
+      },
+      "practice": {
+        "mode": "rhythmic",
+        "unilateral": false,
+        "reps": 6,
+        "moveSec": 2.2,
+        "holdSec": 0,
+        "relaxSec": 2.2
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 起立准备",
+          "title": "站到工位旁放下键鼠，双手前伸先张开五指再轻握",
+          "detail": "双肩自然下沉，双臂抬至胸腹前侧，先将十根手指尽量向四周撑开唤醒指间关节。"
+        },
+        {
+          "tag": "2 / 3 · 发力与酸胀点",
+          "title": "跟随画面慢速转动手腕画最大圆圈，滑润腱鞘关节液",
+          "detail": "前半程顺时针慢画 3 大圈，后半程逆时针慢画 3 大圈，带走手指与手腕的干涩僵硬感。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "稳住小臂不乱晃，画圈越慢越圆润滑效果越好",
+          "detail": "不要图快乱甩手腕，让腕关节在无痛范围内走满 360 度完整圆弧。"
+        }
+      ]
+    },
+    "leg_1": {
+      "id": "leg_1",
+      "domainId": "leg",
+      "domainName": "腿僵硬",
+      "zhName": "站立扶桌双脚慢速提踵",
+      "postureTag": "扶桌站立",
+      "gifId": "leg_1",
+      "endpoints": [
+        "/api/en/muscles/calves.json"
+      ],
+      "exactNames": [
+        "bodyweight standing calf raise",
+        "standing calf raise"
+      ],
+      "timeline": {
+        "step2At": 6.57,
+        "step3At": 15.68,
+        "onboardingSec": 22.36,
+        "practiceEndSec": 48.76,
+        "totalSec": 52.55
+      },
+      "practice": {
+        "mode": "rhythmic",
+        "unilateral": false,
+        "reps": 6,
+        "moveSec": 2.2,
+        "holdSec": 0,
+        "relaxSec": 2.2
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 起立准备",
+          "title": "起身站到椅子旁，指尖轻扶桌沿稳住身体重心",
+          "detail": "双脚与髋同宽平行站立，脚尖朝向正前方，膝盖保持自然伸直但不死锁。"
+        },
+        {
+          "tag": "2 / 3 · 发力与酸胀点",
+          "title": "前脚掌发力把脚后跟推到最高点，挤压小腿静脉回流",
+          "detail": "小腿比目鱼肌被称为人体「第二心脏」，顶峰收紧瞬间能强力把下肢淤积静脉血泵回上半身。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "落跟必须有控制地慢放，严禁借惯性快速弹跳砸地",
+          "detail": "上抬 2 秒、慢落 2 秒匀速完成 6 次，做完小腿立刻轻快不发胀。"
+        }
+      ]
+    },
+    "leg_2": {
+      "id": "leg_2",
+      "domainId": "leg",
+      "domainName": "腿僵硬",
+      "zhName": "站立扶桌弓步小腿后侧牵伸",
+      "postureTag": "扶桌站立",
+      "gifId": "leg_2",
+      "endpoints": [
+        "/api/en/muscles/calves.json",
+        "/api/en/categories/stretching.json"
+      ],
+      "exactNames": [
+        "calf push stretch with hands against wall",
+        "standing gastrocnemius calf stretch"
+      ],
+      "timeline": {
+        "step2At": 7.67,
+        "step3At": 14.8,
+        "onboardingSec": 23.22,
+        "practiceEndSec": 53.62,
+        "totalSec": 57.41
+      },
+      "practice": {
+        "mode": "hold",
+        "unilateral": true,
+        "reps": 2,
+        "moveSec": 4,
+        "holdSec": 8,
+        "relaxSec": 3.2
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 起立准备",
+          "title": "起身双手扶稳办公桌沿，一脚向后迈开呈前后弓步",
+          "detail": "前腿屈膝支撑，后腿完全伸直，两脚脚尖都朝向正前方（像示范推墙一样双手扶桌即可）。"
+        },
+        {
+          "tag": "2 / 3 · 发力与酸胀点",
+          "title": "重心缓慢前移，后脚跟死死踩实地面拉开小腿肚",
+          "detail": "感受后方伸直腿的小腿肚到跟腱被深层拉长，彻底缓解久坐膝窝与小腿后侧紧缩僵硬。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "后脚跟全程紧贴地面不抬起，后脚尖不要外八字撇开",
+          "detail": "保持定格深呼吸 8 秒后前后换腿，左右腿各拉伸 1 次。"
+        }
+      ]
+    },
+    "eye_1": {
+      "id": "eye_1",
+      "domainId": "eye",
+      "domainName": "眼睛干涩",
+      "zhName": "坐姿六米远眺与完全眨眼",
+      "postureTag": "原位坐姿",
+      "gifId": null,
+      "endpoints": [],
+      "exactNames": [],
+      "eyePrompt": "请把视线移向 6 米外窗外或房间最远处 · 每隔几秒慢速完全闭眼一次",
+      "timeline": {
+        "step2At": 11.78,
+        "step3At": 18.24,
+        "onboardingSec": 26.94,
+        "practiceEndSec": 48.94,
+        "totalSec": 52.78
+      },
+      "practice": {
+        "mode": "eye",
+        "unilateral": false,
+        "reps": 1,
+        "moveSec": 22,
+        "holdSec": 0,
+        "relaxSec": 0
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 坐姿准备",
+          "title": "无需起身，后背靠稳椅背沉肩，准备移开盯屏幕的视线",
+          "detail": "盯代码时眨眼频率会骤降 60%，现在找一个窗外或房间最远处（6 米以外）的目标。"
+        },
+        {
+          "tag": "2 / 3 · 放松要点",
+          "title": "凝视远处松开睫状肌，配合慢速「完全闭眼」刷新泪膜",
+          "detail": "看远的同时，每隔 4 秒轻轻把上下眼皮完全合拢停半秒再睁开，把泪液均匀涂满角膜。"
+        },
+        {
+          "tag": "3 / 3 · 贴心提示",
+          "title": "接下来 22 秒请别盯屏幕，建议点右上角小喇叭听结束铃声",
+          "detail": "如果保持静音也没关系，用眼角余光看到卡片变绿打勾时再把视线收回屏幕即可。"
+        }
+      ]
+    },
+    "eye_2": {
+      "id": "eye_2",
+      "domainId": "eye",
+      "domainName": "眼睛干涩",
+      "zhName": "坐姿搓热掌心闭眼温敷",
+      "postureTag": "原位坐姿",
+      "gifId": null,
+      "endpoints": [],
+      "exactNames": [],
+      "eyePrompt": "请闭上双眼 · 将搓热的掌心呈碗状虚扣在眼眶上静享温敷",
+      "timeline": {
+        "step2At": 8.51,
+        "step3At": 15.32,
+        "onboardingSec": 23.72,
+        "practiceEndSec": 45.72,
+        "totalSec": 49.56
+      },
+      "practice": {
+        "mode": "eye",
+        "unilateral": false,
+        "reps": 1,
+        "moveSec": 22,
+        "holdSec": 0,
+        "relaxSec": 0
+      },
+      "steps": [
+        {
+          "tag": "1 / 3 · 搓热双掌",
+          "title": "无需起身，现在把双手掌心快速对搓直到明显发热",
+          "detail": "手肘可以轻轻支在办公桌面上省力，通过掌心摩擦产生舒适的自然温热感。"
+        },
+        {
+          "tag": "2 / 3 · 闭眼温敷",
+          "title": "轻轻闭眼，双手拢成小碗虚扣在眼眶四周隔绝光线",
+          "detail": "让干涩发胀的双眼完全浸在黑暗与掌心余温里，配合缓慢深呼吸松弛眼轮匝肌。"
+        },
+        {
+          "tag": "3 / 3 · 避坑红线",
+          "title": "掌心悬空虚扣在眉弓与颧骨上，千万不要直接按压眼球",
+          "detail": "建议点开右上角小喇叭，闭眼静享 22 秒，听到柔和完成提示音后再缓缓睁眼。"
+        }
+      ]
+    }
+  }
+}
