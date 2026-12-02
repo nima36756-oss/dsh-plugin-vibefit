@@ -548,11 +548,490 @@ window.__ModuleLoader__.load({
       });
     }
 
-    // Task 8 replaces this placeholder with the real renderer; until then it
-    // mounts an inert div so the shell.overlay registration is verifiable.
-    function OverlayComponent() {
-      const React = require('react');
-      return React.createElement('div', { 'data-vibefit-placeholder': 'shell-overlay' });
+    // ═════════════════════════════════════════════════════════════════════
+    // Audio command sequencer (Task 8)
+    //
+    // `planAudioCommands` is a pure, total reconciler from the real <audio>
+    // element's state to the desired surface. The continuous-mute invariants
+    // are absolute: a mute change emits ONLY `setMuted` (never `pause`);
+    // while muted the element keeps playing and no positional command is
+    // produced; unmuting across a drift threshold seeks then plays; a source
+    // only `load`s when it changed (and pins loop off). It never touches the
+    // DOM — the host `apply` loop (below) is the only place commands run.
+    // ═════════════════════════════════════════════════════════════════════
+
+    /**
+     * planAudioCommands(prev, next, opts) → cmd[]
+     *   prev: {src, muted, paused, currentTime}  — the element now
+     *   next: {src, elapsedMs, isMuted, playing} — the surface we want
+     *   opts: {driftSec} (default 0.22)
+     *   cmd ∈ 'load' | 'play' | 'pause' | {seek:mSec} | {setMuted:bool} | {setLoop:false}
+     */
+    function planAudioCommands(prev, next, opts = {}) {
+      const driftSec = opts.driftSec === undefined ? 0.22 : opts.driftSec;
+      const cmds = [];
+      const pMuted = !!prev.muted;
+      const nMuted = !!next.isMuted;
+      const currentTime = Number(prev.currentTime) || 0;
+      const elapsedMs = Number(next.elapsedMs) || 0;
+      const elapsedSec = elapsedMs / 1000;
+
+      // (a) mute preference sync — a pure preference, never plays/pauses.
+      if (nMuted !== pMuted) cmds.push({ setMuted: nMuted });
+
+      // (b) source: load only a real, changed source and pin its loop off.
+      const srcChanged = next.src !== prev.src;
+      if (srcChanged && next.src) {
+        cmds.push('load');
+        cmds.push({ setLoop: false });
+      }
+
+      // (c) no source to play → stop the element. This is the reducer's
+      // "release audio" (session → null / celebrating): a genuine stop, not a
+      // mute — so it pauses even while muted.
+      if (!next.src) {
+        if (!prev.paused) cmds.push('pause');
+        return cmds;
+      }
+
+      // (d) muted keep-playing: never pause/seek/play while muted — the
+      // element runs inaudibly so it stays in sync; unmute re-corrects below.
+      if (nMuted) return cmds;
+
+      // (e) unmuted: reconcile position, then play/pause.
+      const drift = Math.abs(currentTime - elapsedSec);
+      const becameUnmuted = pMuted && !nMuted;
+      if (becameUnmuted && drift > driftSec) {
+        cmds.push({ seek: elapsedMs });
+        cmds.push('play');
+        return cmds;
+      }
+      if (drift > driftSec) cmds.push({ seek: elapsedMs });
+      if (next.playing) {
+        if (prev.paused || drift > driftSec) cmds.push('play');
+      } else {
+        cmds.push('pause');
+      }
+      return cmds;
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // GIF frame planner (Task 8)
+    //
+    // Pure arithmetic mapping the decoded GIF frames onto the practice
+    // clock. computeDiffSeries reduces consecutive frames to a 32×32
+    // nearest-neighbour absolute-difference series; analyze classifies that
+    // series as bilateral (two motion peaks split by a mid valley) or
+    // unilateral (a single peak); currentFrameIndex eases the displayed
+    // frame through each rep (hold locks the peak, move eases out cubic,
+    // relax eases in/out sine, rhythmic cycles by reps). Unknown/empty
+    // inputs return safe sentinels — never throw.
+    // ═════════════════════════════════════════════════════════════════════
+
+    const THUMB = 32;
+
+    // One frame's 32×32 nearest-neighbour downscale. Grayscale byte arrays
+    // (length w·h) and RGBA byte arrays (length w·h·4, first channel) are
+    // both accepted; a plain number[] reads exactly like a Uint8Array.
+    function thumbnailLuma(frame, w, h) {
+      const out = new Float64Array(THUMB * THUMB);
+      if (!frame || w < 1 || h < 1) return out;
+      const stride = frame.length === w * h * 4 ? 4 : 1;
+      for (let gy = 0; gy < THUMB; gy++) {
+        const sy = Math.min(h - 1, Math.floor((gy * h) / THUMB));
+        for (let gx = 0; gx < THUMB; gx++) {
+          const sx = Math.min(w - 1, Math.floor((gx * w) / THUMB));
+          out[gy * THUMB + gx] = frame[(sy * w + sx) * stride];
+        }
+      }
+      return out;
+    }
+
+    /** computeDiffSeries(frames, w, h) → Float64Array (length max(0, N−1)) */
+    function computeDiffSeries(frames, w, h) {
+      const list = Array.isArray(frames) ? frames : [];
+      const n = list.length;
+      const out = new Float64Array(Math.max(0, n - 1));
+      for (let i = 0; i < n - 1; i++) {
+        const a = thumbnailLuma(list[i], w, h);
+        const b = thumbnailLuma(list[i + 1], w, h);
+        let sum = 0;
+        for (let k = 0; k < THUMB * THUMB; k++) sum += Math.abs(a[k] - b[k]);
+        out[i] = sum;
+      }
+      return out;
+    }
+
+    const diffSeqLen = (diffs) => (diffs && typeof diffs.length === 'number' ? diffs.length : 0);
+    function maxOver(diffs, from, to) {
+      let m = -Infinity;
+      for (let i = from; i < to; i++) if (diffs[i] > m) m = diffs[i];
+      return m;
+    }
+
+    /**
+     * analyze(diffs, N) → {kind:'bilateral', split} | {kind:'unilateral', peakIdx}
+     * N is the frame count (diffs has length N−1). A bilateral series has a
+     * mid-section valley (< 0.42·max) flanked by two peaks (> 0.65·max) —
+     * the split lands on that valley; otherwise the global peak index is the
+     * unilateral peakIdx.
+     */
+    function analyze(diffs, N) {
+      const L = diffSeqLen(diffs);
+      if (!diffs || N < 3 || L < 2) return { kind: 'unilateral', peakIdx: 0 };
+
+      let maxDiff = -Infinity;
+      for (let i = 0; i < L; i++) maxDiff = Math.max(maxDiff, diffs[i]);
+      if (!(maxDiff > 0)) return { kind: 'unilateral', peakIdx: 0 };
+
+      let peakIdx = 0;
+      for (let i = 1; i < L; i++) if (diffs[i] > diffs[peakIdx]) peakIdx = i;
+
+      const lo = Math.min(Math.max(Math.floor(0.38 * N), 0), L - 1);
+      const hi = Math.min(Math.max(Math.ceil(0.62 * N), lo), L - 1);
+
+      let valleyIdx = lo;
+      let valley = diffs[lo];
+      for (let i = lo + 1; i <= hi; i++) {
+        if (diffs[i] < valley) {
+          valley = diffs[i];
+          valleyIdx = i;
+        }
+      }
+
+      const peakBefore = maxOver(diffs, 0, lo);
+      const peakAfter = maxOver(diffs, hi + 1, L);
+      if (valley < 0.42 * maxDiff && peakBefore > 0.65 * maxDiff && peakAfter > 0.65 * maxDiff) {
+        return { kind: 'bilateral', split: valleyIdx };
+      }
+      return { kind: 'unilateral', peakIdx };
+    }
+
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    const easeInOutSine = (t) => (1 - Math.cos(Math.PI * t)) / 2;
+
+    // Shared rep timing: move → hold → relax, clamped to the last rep.
+    function repTiming(ex, tSec) {
+      const t = Math.max(0, Number(tSec) || 0);
+      const moveSec = Number(ex?.practice?.moveSec) || 0;
+      const holdSec = Number(ex?.practice?.holdSec) || 0;
+      const relaxSec = Number(ex?.practice?.relaxSec) || 0;
+      const reps = Math.max(1, Math.floor(Number(ex?.practice?.reps) || 1));
+      const repTotal = moveSec + holdSec + relaxSec;
+      if (repTotal <= 0) return { moveSec, holdSec, relaxSec, reps, repTotal, repIndex: 0, tInRep: 0 };
+      const repIndex = Math.min(Math.floor(t / repTotal), reps - 1);
+      return { moveSec, holdSec, relaxSec, reps, repTotal, repIndex, tInRep: t - repIndex * repTotal };
+    }
+
+    function phaseOf(ex, tSec) {
+      if ((ex?.practice?.mode || 'hold') === 'eye') return 'hold';
+      const { moveSec, holdSec, repTotal, tInRep } = repTiming(ex, tSec);
+      if (repTotal <= 0) return 'hold';
+      if (tInRep < moveSec) return 'move';
+      if (tInRep < moveSec + holdSec) return 'hold';
+      return 'relax';
+    }
+
+    // The frame the ease in a rep should approach. Unilateral plans carry
+    // peakIdx directly; bilateral plans key the first/second half off `split`.
+    // (analyze returns only `split`, so the two halves are approximated
+    // symmetrically; the live WebCodecs path in Task 10 may refine.)
+    function peakFor(plan, repIndex) {
+      if (!plan || plan.kind !== 'bilateral') return Number(plan?.peakIdx) || 0;
+      const split = Math.max(1, Math.floor(Number(plan.split) || 1));
+      const half = Math.max(1, Math.round(split / 2));
+      return repIndex % 2 === 0 ? half : split + half;
+    }
+
+    /** currentFrameIndex(plan, ex, tSec) → idx (displayed frame) */
+    function currentFrameIndex(plan, ex, tSec) {
+      const mode = ex?.practice?.mode || 'hold';
+      if (mode === 'eye') return peakFor(plan, 0);
+      const { moveSec, holdSec, relaxSec, repTotal, repIndex, tInRep } = repTiming(ex, tSec);
+      if (repTotal <= 0) return 0;
+      const peak = peakFor(plan, repIndex);
+      if (tInRep < moveSec) {
+        const p = moveSec > 0 ? tInRep / moveSec : 1;
+        return Math.round(easeOutCubic(p) * peak);
+      }
+      if (tInRep < moveSec + holdSec) return peak; // hold locks the peak
+      const p = relaxSec > 0 ? (tInRep - moveSec - holdSec) / relaxSec : 1;
+      return Math.round(peak * (1 - easeInOutSine(p)));
+    }
+
+    const GifFramePlanner = { computeDiffSeries, analyze, currentFrameIndex };
+
+    // ═════════════════════════════════════════════════════════════════════
+    // Overlay renderer (Task 8)
+    //
+    // renderVibeFit(h, ui, data, str, handlers) → vdom is pure: `h` is
+    // React.createElement, `ui` is the store snapshot, `data` the exercise
+    // library, `str` merged over the Chinese defaults below (Task 9 layers
+    // ctx.locale over these keys), and `handlers` the six callbacks. Phase
+    // labels are a fixed mode table, not locale strings.
+    // ═════════════════════════════════════════════════════════════════════
+
+    const DEFAULT_STRINGS = {
+      pillIdle: '工位放松',
+      pillDone: '今日已放松',
+      hubTitle: '选择一个动作开始放松',
+      countdownHint: '后进入纯净跟练',
+      skip: '跳过要点 →',
+      immersing: '纯净跟练',
+      muteOn: '静音',
+      muteOff: '取消静音',
+      close: '关闭',
+      helpHint: '速览要点',
+      domainDone: '✓ 已完成',
+    };
+
+    const PHASE_LABELS = {
+      hold: ['慢慢到位', '定格保持', '慢慢回正'],
+      rhythmic: ['上抬', '慢落'],
+      eye: ['远眺闭眼'],
+    };
+
+    const AUDIO_BASE = 'vibefit-assets/audio';
+    const GIF_BASE = 'vibefit-assets/gif';
+
+    function practicePhaseLabel(ex, tSec) {
+      const mode = ex?.practice?.mode || 'hold';
+      if (mode === 'eye') return PHASE_LABELS.eye[0];
+      const ph = phaseOf(ex, tSec);
+      if (mode === 'rhythmic') return ph === 'move' ? PHASE_LABELS.rhythmic[0] : PHASE_LABELS.rhythmic[1];
+      return PHASE_LABELS.hold[ph === 'move' ? 0 : ph === 'hold' ? 1 : 2];
+    }
+
+    function mediaDom(h, ex, handlers) {
+      const audio = h('audio', {
+        className: 'vibefit-audio',
+        preload: 'auto',
+        ref: handlers.onAttachAudio,
+      });
+      const visual = ex.gifId
+        ? h('img', { className: 'vibefit-gif', src: `${GIF_BASE}/${ex.gifId}.gif`, alt: ex.zhName })
+        : h(
+            'div',
+            { className: 'vibefit-breathing' },
+            h(
+              'svg',
+              { className: 'vibefit-ring', viewBox: '0 0 100 100' },
+              h('circle', { cx: '50', cy: '50', r: '40', fill: 'none', stroke: 'currentColor', strokeWidth: '4' }),
+            ),
+            h('div', { className: 'vibefit-breathing-text' }, ex.zhName),
+          );
+      return h('div', { className: 'vibefit-media', key: 'media' }, audio, visual);
+    }
+
+    function renderVibeFit(h, ui, data, str, handlers = {}) {
+      const s = { ...DEFAULT_STRINGS, ...(str || {}) };
+      const viewMode = ui?.viewMode || 'pill';
+      const record = ui?.record || {};
+      const completed = Array.isArray(record.completedDomains) ? record.completedDomains : [];
+      const domains = Array.isArray(data?.painDomains) ? data.painDomains : [];
+      const exercises = (data && data.exercises) || {};
+      const total = domains.length;
+      const doneCount = domains.filter((d) => completed.includes(d.id)).length;
+
+      let body;
+      if (viewMode === 'hub') {
+        body = [
+          h('div', { className: 'vibefit-hub-title', key: 'hub-title' }, s.hubTitle),
+          ...domains.map((domain) =>
+            h(
+              'div',
+              { className: 'vibefit-domain', key: domain.id },
+              h(
+                'div',
+                { className: 'vibefit-domain-head' },
+                h('span', { className: 'vibefit-domain-name' }, domain.name),
+                completed.includes(domain.id)
+                  ? h('span', { className: 'vibefit-domain-done' }, s.domainDone)
+                  : null,
+              ),
+              ...domain.moves.map((moveId) => {
+                const ex = exercises[moveId];
+                if (!ex) return null;
+                return h(
+                  'button',
+                  {
+                    className: 'vibefit-move',
+                    'data-vibefit-move': moveId,
+                    key: moveId,
+                    onClick: () => handlers.onStart?.(moveId),
+                  },
+                  ex.zhName,
+                );
+              }),
+            ),
+          ),
+          h(
+            'button',
+            { className: 'vibefit-close', key: 'hub-close', onClick: () => handlers.onClose?.() },
+            s.close,
+          ),
+        ];
+      } else if (viewMode === 'practice') {
+        const session = ui?.session;
+        const ex = session ? exercises[session.id] : undefined;
+        if (ex) {
+          const tSec = (Number(session.elapsedMs) || 0) / 1000;
+          if (tSec < ex.timeline.onboardingSec) {
+            const step = ex.steps?.[currentStepIndex(ex, tSec)];
+            const remain = Math.ceil(ex.timeline.onboardingSec - tSec);
+            body = [
+              h(
+                'div',
+                { className: 'vibefit-onboarding', key: 'onboarding' },
+                h('div', { className: 'vibefit-step-tag' }, step?.tag ?? ''),
+                h('div', { className: 'vibefit-step-title' }, step?.title ?? ''),
+                h('div', { className: 'vibefit-step-detail' }, step?.detail ?? ''),
+                h(
+                  'button',
+                  { className: 'vibefit-skip', onClick: () => handlers.onSkip?.() },
+                  s.skip,
+                ),
+                h('div', { className: 'vibefit-skip-hint' }, `${remain}s ${s.countdownHint}`),
+              ),
+              mediaDom(h, ex, handlers),
+            ];
+          } else {
+            const practiceT = Math.max(0, tSec - ex.timeline.onboardingSec);
+            body = [
+              h(
+                'div',
+                { className: 'vibefit-practice', key: 'practice' },
+                h('div', { className: 'vibefit-countdown' }, formatCountdown(ex, tSec)),
+                h('div', { className: 'vibefit-immersing' }, s.immersing),
+                h('div', { className: 'vibefit-phase-label' }, practicePhaseLabel(ex, practiceT)),
+                h('button', { className: 'vibefit-help', title: s.helpHint, onClick: () => {} }, '?'),
+                h(
+                  'button',
+                  {
+                    className: 'vibefit-mute',
+                    'data-muted': record.isMuted ? 'true' : 'false',
+                    title: record.isMuted ? s.muteOff : s.muteOn,
+                    onClick: () => handlers.onToggleMute?.(),
+                  },
+                  '🔊',
+                ),
+                h('button', { className: 'vibefit-close', onClick: () => handlers.onClose?.() }, '×'),
+              ),
+              mediaDom(h, ex, handlers),
+            ];
+          }
+        }
+      } else if (viewMode === 'celebrating') {
+        const session = ui?.session;
+        const ex = session ? exercises[session.id] : undefined;
+        const domainName =
+          ex?.domainName || domains.find((d) => d.id === ex?.domainId)?.name || ex?.domainId || '';
+        body = h(
+          'div',
+          { className: 'vibefit-celebrating' },
+          h('div', { className: 'vibefit-celebrate-text' }, `✓「${domainName}」放松已完成`),
+        );
+      } else {
+        // pill (default)
+        const title = total > 0 && doneCount >= total ? s.pillDone : s.pillIdle;
+        body = h(
+          'button',
+          { className: 'vibefit-pill', 'data-vibefit-pill': 'true', onClick: () => handlers.onPillClick?.() },
+          h('span', { className: 'vibefit-pill-title' }, title),
+          h('span', { className: 'vibefit-pill-badge' }, `${doneCount}/${total}`),
+        );
+      }
+
+      return h(
+        'div',
+        { className: 'vibefit-overlay', 'data-vibefit-overlay': 'true', 'data-view': viewMode },
+        body,
+      );
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
+    // Overlay component (Task 8): mounts Task 7's store and drives audio.
+    // The WebCodecs/ImageDecoder → canvas GIF live path is Task 10; here the
+    // media area falls back to <img> (or a breathing ring for the no-GIF eye
+    // poses) and the audio command surface is applied through
+    // planAudioCommands to the attached element.
+    // ═════════════════════════════════════════════════════════════════════
+
+    function audioTarget(state) {
+      const session = state?.session;
+      const ex = session && state?.data ? state.data.exercises?.[session.id] : null;
+      const active = state?.viewMode === 'practice' && !!session && !!ex;
+      return {
+        src: active ? `${AUDIO_BASE}/${session.id}.mp3` : '',
+        elapsedMs: active ? Number(session.elapsedMs) || 0 : 0,
+        isMuted: !!state?.record?.isMuted,
+        playing: active && !state?.pending,
+      };
+    }
+
+    function applyCommands(el, cmds, next) {
+      if (!el) return;
+      for (const cmd of cmds) {
+        if (cmd === 'load') {
+          el.src = next.src;
+          el.load();
+        } else if (cmd === 'play') {
+          const playing = el.play();
+          if (playing && typeof playing.catch === 'function') playing.catch(() => {});
+        } else if (cmd === 'pause') {
+          el.pause();
+        } else if (cmd && typeof cmd === 'object') {
+          if ('seek' in cmd) el.currentTime = Number(cmd.seek) / 1000;
+          else if ('setMuted' in cmd) el.muted = cmd.setMuted;
+          else if ('setLoop' in cmd) el.loop = cmd.setLoop;
+        }
+      }
+    }
+
+    function createOverlayComponent(store, strings) {
+      // src is tracked here (element.src is absolute; we set it relative);
+      // muted/paused/currentTime read back from the real element so the
+      // mirror never drifts from reality (Task 10 polishes this live path).
+      let prevSrc = '';
+      let audioEl = null;
+
+      return function OverlayComponent() {
+        const React = require('react');
+        const state = React.useSyncExternalStore(store.subscribe, store.getSnapshot);
+
+        // Unmount only: release the audio element.
+        React.useEffect(
+          () => () => {
+            if (audioEl) audioEl.pause();
+          },
+          [],
+        );
+
+        React.useEffect(() => {
+          const next = audioTarget(state);
+          const prev = {
+            src: prevSrc,
+            muted: audioEl ? !!audioEl.muted : true,
+            paused: audioEl ? !!audioEl.paused : true,
+            currentTime: audioEl ? Number(audioEl.currentTime) || 0 : 0,
+          };
+          applyCommands(audioEl, planAudioCommands(prev, next), next);
+          prevSrc = next.src;
+        });
+
+        const handlers = {
+          onPillClick: () => store.dispatch({ type: 'toggle-hub' }),
+          onClose: () => store.dispatch({ type: 'close' }),
+          onStart: (id) => store.dispatch({ type: 'start', id }),
+          onSkip: () => store.dispatch({ type: 'skip' }),
+          onToggleMute: () => store.dispatch({ type: 'toggle-mute' }),
+          onAttachAudio: (el) => {
+            audioEl = el;
+          },
+        };
+
+        return renderVibeFit(React.createElement, state, state.data, strings, handlers);
+      };
     }
 
     return {
@@ -570,7 +1049,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('shell.overlay', () =>
           ctx.slots.register(
             { name: 'shell.overlay', id: 'vibefit-wellness-overlay', order: 90 },
-            OverlayComponent,
+            createOverlayComponent(store, DEFAULT_STRINGS),
           ),
         );
       },
@@ -583,6 +1062,9 @@ window.__ModuleLoader__.load({
         createDispatcher,
         wireSession,
         boot,
+        planAudioCommands,
+        GifFramePlanner,
+        renderVibeFit,
       },
     };
   },

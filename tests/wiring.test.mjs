@@ -80,12 +80,18 @@ function loadWiredClient(extras) {
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox, { filename: CLIENT_PATH });
   assert.equal(typeof factory, 'function', 'client.js registered its factory');
-  // The placeholder overlay component renders through the browser module
-  // table's react; faking createElement keeps the slot test element-level.
+  // The overlay component renders through the browser module table's react;
+  // faking createElement keeps the slot test element-level, while the hooks
+  // shim (snapshot-read + no-op effect) lets the component call
+  // useSyncExternalStore/useEffect without a real React renderer.
   const fakeReact = {
     createElement(type, props) {
       return { type, props: props === undefined ? {} : { ...props } };
     },
+    useSyncExternalStore(_subscribe, getSnapshot) {
+      return getSnapshot();
+    },
+    useEffect() {},
   };
   const fakeRequire = (name) => {
     if (name === 'react') return fakeReact;
@@ -674,11 +680,11 @@ test('apply-registers-shell-overlay', async () => {
     order: 90,
   });
   const component = ctx.slots.registrations[0].component;
-  assert.equal(typeof component, 'function', 'placeholder component registered');
-  assert.deepEqual(plain(component()), {
-    type: 'div',
-    props: { 'data-vibefit-placeholder': 'shell-overlay' },
-  });
+  assert.equal(typeof component, 'function', 'overlay component registered');
+  const vdom = plain(component());
+  assert.equal(vdom.type, 'div', 'overlay renders as a div');
+  assert.equal(vdom.props['data-vibefit-overlay'], 'true');
+  assert.equal(vdom.props['data-view'], 'pill', 'initial snapshot is the pill view');
 
   assert.equal(ctx.effects.length, 2, 'wiring + boot effects registered');
   assert.equal(env.timers.liveIntervals().length, 1, 'wiring started the tick interval');
