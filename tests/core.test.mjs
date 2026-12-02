@@ -519,7 +519,7 @@ test('manual-hub-start-works-when-full', () => {
 
 // ═══════════════════════════  day rollover / clock drift  ═══════════════════════════
 
-test('midnight-rollover-keeps-today-progress', () => {
+test('midnight-rollover-resets-to-fresh-day-quota', () => {
   const prevNoon = localMidnight(-1) + 12 * 3600 * 1000; // yesterday noon
   const crossing = localMidnight(0) + 300; // 300ms past today's midnight
   const yesterday = dayKeyOf(prevNoon);
@@ -558,6 +558,41 @@ test('midnight-rollover-keeps-today-progress', () => {
   }
   assert.ok(started, 'a new day may auto-trigger again');
   assert.equal(started.id, 'waist_a', "yesterday's domain is pickable again today");
+});
+
+test('clock-backwards-across-midnight-keeps-record-and-quota', () => {
+  // The system clock rolls back ACROSS midnight (NTP correction, manual
+  // date change, timezone fix): the record must NOT be re-keyed backwards,
+  // its quota must NOT be cleared, and nothing may be persisted — the same
+  // monotonicity principle as the same-day negative-delta guard.
+  const tomorrow = dayKeyOf(localMidnight(1));
+  const record = { version: 1, dayKey: tomorrow, completedDomains: ['waist'], isMuted: true };
+
+  // creation path
+  const s0 = core.createInitialState({ record, dayKey: DAY, now: T0 });
+  assert.equal(s0.record.dayKey, tomorrow, 'createInitialState must not re-key backwards');
+  assert.deepEqual(plain(s0.record.completedDomains), ['waist'], 'quota kept by the creation path');
+
+  // hydrate path
+  let s = makeState({ record, dayKey: tomorrow, now: T0 });
+  let r = hydrate(s, T0, FIX, record);
+  assert.equal(r.state.record.dayKey, tomorrow, 'hydrate must not re-key backwards');
+  assert.deepEqual(plain(r.state.record.completedDomains), ['waist'], 'quota kept by hydrate');
+  assert.equal(puts(r).length, 0, 'no store put on rollback hydrate');
+  s = r.state;
+
+  // tick path (advance's own day-rollover branch)
+  r = status(s, true, false, T0);
+  s = r.state;
+  r = tickTo(s, T0 + 500);
+  assert.equal(r.state.record.dayKey, tomorrow, 'tick must not re-key backwards');
+  assert.deepEqual(plain(r.state.record.completedDomains), ['waist'], 'quota kept past ticks');
+  assert.equal(puts(r).length, 0, 'no store put on rollback tick');
+  assert.equal(
+    core.pickUnfinished(r.state, FIX, () => 0),
+    'shoulder_a',
+    'the credited domain stays blocked — quota is not silently re-opened',
+  );
 });
 
 test('clock-backwards-no-credit', () => {

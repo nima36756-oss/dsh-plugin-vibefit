@@ -48,24 +48,36 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // A record is only re-keyed when the injected clock moved the day
+    // FORWARD — ISO 'YYYY-MM-DD' dayKeys compare lexicographically, so
+    // `todayKey > record.dayKey` means a genuinely newer day. A backward
+    // clock (NTP correction, manual date change, timezone fix) keeps the
+    // record and its quota exactly as they are and persists nothing: the
+    // same monotonicity principle as the negative-delta guard in `tick`.
+    function rekeyForward(record, todayKey) {
+      if (record.dayKey === '' || !(todayKey > record.dayKey)) return null;
+      const rekeyed = cloneRecord(record);
+      rekeyed.dayKey = todayKey;
+      rekeyed.completedDomains = [];
+      return rekeyed;
+    }
+
     // ── exported test surface ──
 
     /**
      * createInitialState({record, dayKey, now}) → S
-     * A stale dayKey on the incoming record is re-keyed quietly (no effects
-     * channel here): the quota belongs to its day and a new day starts fresh.
+     * A forward-stale dayKey on the incoming record is re-keyed quietly (no
+     * effects channel here): the quota belongs to its day and a new day
+     * starts fresh. A dayKey from the future (clock rollback) is kept as-is.
      */
     function createInitialState({ record, dayKey, now } = {}) {
       if (!Number.isFinite(now)) {
         throw new TypeError('createInitialState: now (ms epoch) is required');
       }
       const fallback = typeof dayKey === 'string' && dayKey !== '' ? dayKey : dayKeyOfNow(now);
-      const stored = normalizeRecord(record, fallback);
       const todayKey = dayKeyOfNow(now);
-      if (stored.dayKey !== '' && stored.dayKey !== todayKey) {
-        stored.dayKey = todayKey;
-        stored.completedDomains = [];
-      }
+      const normalized = normalizeRecord(record, fallback);
+      const stored = rekeyForward(normalized, todayKey) ?? normalized;
       return {
         viewMode: 'pill', // 'pill' | 'hub' | 'practice' | 'celebrating'
         record: stored, // persisted host envelope {version, dayKey, completedDomains, isMuted}
@@ -156,12 +168,13 @@ window.__ModuleLoader__.load({
       const effects = [];
 
       // 1) day rollover — the record follows the injected clock. Quota belongs
-      // to record.dayKey, so crossing midnight re-keys with a fresh quota and
-      // persists the re-keyed envelope (a genuine record change → one put).
+      // to record.dayKey, so a *forward* midnight crossing re-keys with a
+      // fresh quota and persists the re-keyed envelope (a genuine record
+      // change → one put). Backward clock changes stay untouched below.
       const todayKey = dayKeyOfNow(now);
-      if (s.record.dayKey !== '' && s.record.dayKey !== todayKey) {
-        s.record.dayKey = todayKey;
-        s.record.completedDomains = [];
+      const rekeyed = rekeyForward(s.record, todayKey);
+      if (rekeyed) {
+        s.record = rekeyed;
         effects.push({ to: 'store', op: 'put', record: cloneRecord(s.record) });
       }
 
@@ -169,15 +182,11 @@ window.__ModuleLoader__.load({
         case 'hydrate': {
           if (event.data && typeof event.data === 'object') s.data = event.data;
           // Task 7's boot dispatches {type:'hydrate', data, record}; adopt the
-          // envelope (idempotent), re-keying a stale dayKey the way the host's
-          // stateForToday read would.
+          // envelope (idempotent), re-keying only a forward-stale dayKey the
+          // way the host's stateForToday read would — never on rollback.
           if (event.record && typeof event.record === 'object') {
             const incoming = normalizeRecord(event.record, todayKey);
-            if (incoming.dayKey !== '' && incoming.dayKey !== todayKey) {
-              incoming.dayKey = todayKey;
-              incoming.completedDomains = [];
-            }
-            s.record = incoming;
+            s.record = rekeyForward(incoming, todayKey) ?? incoming;
           }
           break;
         }
