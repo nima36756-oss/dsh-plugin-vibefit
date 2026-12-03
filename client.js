@@ -580,8 +580,11 @@ window.__ModuleLoader__.load({
       if (nMuted !== pMuted) cmds.push({ setMuted: nMuted });
 
       // (b) source: load only a real, changed source and pin its loop off.
+      // `load()` resets the element to paused, so a loaded source also needs
+      // a start below.
       const srcChanged = next.src !== prev.src;
-      if (srcChanged && next.src) {
+      const loaded = srcChanged && !!next.src;
+      if (loaded) {
         cmds.push('load');
         cmds.push({ setLoop: false });
       }
@@ -594,9 +597,17 @@ window.__ModuleLoader__.load({
         return cmds;
       }
 
-      // (d) muted keep-playing: never pause/seek/play while muted — the
-      // element runs inaudibly so it stays in sync; unmute re-corrects below.
-      if (nMuted) return cmds;
+      // (d) muted keep-playing: never pause/seek while muted — the element
+      // runs inaudibly so it stays in sync. But a muted element that is not
+      // running (freshly loaded, or stalled) must be STARTED: muted playback
+      // is exempt from the autoplay policy, which is the premise of the
+      // continuous-mute design (review M33). Without this the element sat
+      // paused for the whole muted session and the first unmute had to
+      // cold-start it.
+      if (nMuted) {
+        if (loaded || prev.paused) cmds.push('play');
+        return cmds;
+      }
 
       // (e) unmuted: reconcile position, then play/pause.
       const drift = Math.abs(currentTime - elapsedSec);

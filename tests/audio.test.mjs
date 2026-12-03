@@ -101,3 +101,46 @@ test('loop-never-true', () => {
     'loop is never set true',
   );
 });
+test('audio-plays-while-muted-on-load', () => {
+  // Muted initial load: the element must START running inaudibly. Muted
+  // playback is exempt from the autoplay policy, which is the premise of
+  // the continuous-mute design (review M33): without it the element sits
+  // paused for the whole muted session and the first unmute has to
+  // cold-start it (seek + play under the autoplay policy).
+  const loaded = planAudioCommands(
+    { src: '', muted: true, paused: true, currentTime: 0 },
+    { src: SRC, elapsedMs: 0, isMuted: true, playing: true },
+  );
+  assert.deepEqual(plain(loaded), ['load', { setLoop: false }, 'play']);
+
+  // A muted element that stalled is restarted on the next plan.
+  const stalled = planAudioCommands(
+    { src: SRC, muted: true, paused: true, currentTime: 3 },
+    { src: SRC, elapsedMs: 3200, isMuted: true, playing: true },
+  );
+  assert.deepEqual(plain(stalled), ['play']);
+
+  // A muted element that is already running is left alone: no reload, no
+  // seek, no pause — it keeps running so unmute is instantaneous.
+  const running = planAudioCommands(
+    { src: SRC, muted: true, paused: false, currentTime: 3 },
+    { src: SRC, elapsedMs: 3200, isMuted: true, playing: true },
+  );
+  assert.deepEqual(plain(running), []);
+
+  // Source change while muted: load() resets the element to paused, so the
+  // new src is loaded AND started in the same batch.
+  const swapped = planAudioCommands(
+    { src: 'vibefit-assets/audio/waist_1.mp3', muted: true, paused: false, currentTime: 20 },
+    { src: 'vibefit-assets/audio/leg_1.mp3', elapsedMs: 0, isMuted: true, playing: true },
+  );
+  assert.deepEqual(plain(swapped), ['load', { setLoop: false }, 'play']);
+
+  // Mute preference sync still precedes everything, and nothing ever pauses
+  // while muted (the absolute invariant).
+  const firstMute = planAudioCommands(
+    { src: '', muted: false, paused: true, currentTime: 0 },
+    { src: SRC, elapsedMs: 0, isMuted: true, playing: true },
+  );
+  assert.deepEqual(plain(firstMute), [{ setMuted: true }, 'load', { setLoop: false }, 'play']);
+});
