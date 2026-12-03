@@ -1988,7 +1988,11 @@ window.__ModuleLoader__.load({
         if (!ctx || !ctx.slots) return;
         // Stylesheet first, before the overlay takes its seat, so the very
         // first frame is already styled. Released with the plugin.
-        ctx.effect(() => injectStyles(ctx.document || (typeof globalThis !== 'undefined' ? globalThis.document : undefined)));
+        // Never touch `ctx.document`: Cordis rejects reading a property that is
+        // not in `inject` ("cannot get property "document" without inject"),
+        // which took the whole plugin down on the live host. The browser
+        // global is the only document there is.
+        ctx.effect(() => injectStyles(typeof document !== 'undefined' ? document : undefined));
         const store = createDispatcher({
           createState: () => createInitialState({ now: Date.now() }),
           advance,
