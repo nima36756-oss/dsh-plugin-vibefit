@@ -9,16 +9,30 @@
     "pillDone": "Done for today"
   },
   "hub": {
-    "hubTitle": "Choose a move to begin",
-    "domainDone": "✓ Done",
+    "hubTitle": "Five desk-job pain points",
+    "hubSubtitle": "Pick any pain point to start now · only a full set counts for today",
+    "hubSubtitleDone": "Today's goal is complete · feel free to practice any area again",
+    "hubNote": "Stored locally · DSH_HOME/vibefit/",
+    "randomStart": "Random unfinished move",
+    "domainDone": "✓ Done today",
+    "domainTodo": "To do",
     "close": "Close"
   },
   "practice": {
-    "countdownHint": "until guided practice",
-    "skip": "Skip intro →",
-    "immersing": "Guided practice",
+    "stepLabels": ["1. Get ready", "2. Feel it", "3. Don'ts"],
+    "countdownHint": "until the key points fold away",
+    "skip": "Skip intro, start now →",
+    "muteHintMuted": "Muted by default · tap the speaker for the voice coach",
+    "muteHintUnmuted": "Voice coach is on",
+    "gifLoading": "Loading the continuous demo...",
+    "gifError": "Demo library unreachable — follow the voice and key points",
+    "peekTitle": "Key points",
+    "peekClose": "Hide",
+    "helpHint": "Show key points",
+    "immersing": "Immersed",
     "muteOn": "Mute",
     "muteOff": "Unmute",
-    "helpHint": "Recap key points"
+    "celebrateClosing": "closing automatically",
+    "celebrateAllDone": "no more automatic pop-ups today"
   }
 }

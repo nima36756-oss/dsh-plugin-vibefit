@@ -66,17 +66,22 @@ function buildData() {
     for (const id of domain.moves) {
       const isEye = id.startsWith('eye');
       const isRhythmic = id === 'finger_2' || id === 'leg_1';
-      exercises[id] = makeExercise(
+      const ex = makeExercise(
         id,
         domain.id,
         isEye ? EYE : isRhythmic ? RHYTHMIC : HOLD,
         { step2At: 7, step3At: 14, onboardingSec: isEye ? 18 : 19, practiceEndSec: 50 },
         isEye ? null : id,
       );
+      ex.domainName = domain.name; // real library carries the Chinese domain name
+      if (isEye) ex.eyePrompt = '请把视线移向 6 米外 · 慢速完全眨眼';
+      exercises[id] = ex;
     }
   }
   return { painDomains: DOMAINS, exercises };
 }
+
+const ALL = ['waist', 'shoulder', 'finger', 'leg', 'eye'];
 
 function ui(viewMode, { completedDomains = [], isMuted = false, session = null } = {}) {
   return { viewMode, record: { completedDomains, isMuted }, session };
@@ -114,25 +119,259 @@ test('hub-lists-10-move-buttons', () => {
 test('onboarding-shows-step1-and-skip', () => {
   const data = buildData();
   const t0 = render(ui('practice', { session: { id: 'waist_1', elapsedMs: 0 } }), data);
-  assert.ok(t0.includes('起立准备'), 'step 1 tag is shown at t=0');
+  assert.ok(t0.includes('1 / 3 · 起立准备'), 'step 1 tag is shown at t=0');
   assert.ok(t0.includes('跳过要点'), 'skip button is shown during onboarding');
 
   const tMid = render(ui('practice', { session: { id: 'waist_1', elapsedMs: 10 * 1000 } }), data);
-  assert.ok(tMid.includes('发力'), 'step 2 card at t=10 (between step2At and step3At)');
+  assert.ok(tMid.includes('2 / 3 · 发力与酸胀点'), 'step 2 card at t=10 (between step2At and step3At)');
+  assert.ok(!tMid.includes('1 / 3 · 起立准备'), 'step 1 tag is gone at t=10');
 });
 
 test('practice-hides-text-shows-countdown', () => {
   const data = buildData();
-  const markup = render(ui('practice', { session: { id: 'waist_1', elapsedMs: 20 * 1000 } }), data);
-  assert.ok(markup.includes('30s'), 'countdown shows ceil(50 − 20) = 30s');
+  const tree = vdom(ui('practice', { session: { id: 'waist_1', elapsedMs: 20 * 1000 } }), data);
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown')[0]), '30', 'countdown shows ceil(50 − 20) = 30');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown-unit')[0]), 's', 'unit sits beside the big number');
+  const markup = renderToStaticMarkup(tree);
   assert.ok(!markup.includes('进入起立准备'), 'onboarding detail text is hidden');
   assert.ok(!markup.includes('缓慢发力'), 'step detail text is hidden in practice');
+  assert.ok(!markup.includes('跳过要点'), 'no skip button once practicing');
 });
 
 test('eye-exercise-shows-eye-prompt', () => {
   const data = buildData();
   const markup = render(ui('practice', { session: { id: 'eye_1', elapsedMs: 19 * 1000 } }), data);
   assert.ok(markup.includes('远眺闭眼'), 'eye mode phase label');
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// Prototype-faithful vdom structure. The reference prototype
+// (reference-prototype/vibefit_v1_reference.html) is the acceptance
+// baseline: pill L178–190, hub L191–226 + domain cards L1921–1958, card
+// head L229–252, media L284–337, onboarding L345–393, HUD L397–440.
+// ═════════════════════════════════════════════════════════════════════════
+
+const session = (id, elapsedMs) => ({ id, elapsedMs });
+
+test('pill-has-teal-dot-title-and-badge', () => {
+  const data = buildData();
+  const pill = nodesWithClass(vdom(ui('pill'), data), 'vibefit-pill')[0];
+  assert.equal(pill.type, 'button');
+  assert.deepEqual(
+    pill.props.children.map((child) => child.props.className),
+    ['vibefit-pill-dot', 'vibefit-pill-title', 'vibefit-pill-badge'],
+    'dot → title → badge, nothing else in the capsule',
+  );
+  assert.equal(textOf(nodesWithClass(pill, 'vibefit-pill-title')[0]), '工位放松');
+  assert.equal(textOf(nodesWithClass(pill, 'vibefit-pill-badge')[0]), '0/5');
+});
+
+test('hub-matches-prototype-head-domain-cards-and-footer', () => {
+  const data = buildData();
+  const tree = vdom(ui('hub', { completedDomains: ['waist', 'leg'] }), data);
+  // head: title + today pill + two-state subtitle + speaker + close
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-hub-title')[0]), '五大久坐痛点放松');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-hub-progress')[0]), '今日 2/5');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-hub-subtitle')[0]), '点选任意痛点立即跟练 · 完整做完才计入今日达成');
+  assert.equal(nodesWithClass(tree, 'vibefit-mute').length, 1, 'hub header carries the speaker button');
+  assert.equal(nodesWithClass(tree, 'vibefit-close').length, 1, 'hub header carries the close button');
+  const done = vdom(ui('hub', { completedDomains: ALL }), data);
+  assert.equal(textOf(nodesWithClass(done, 'vibefit-hub-progress')[0]), '今日 5/5');
+  assert.equal(textOf(nodesWithClass(done, 'vibefit-hub-subtitle')[0]), '今日目标已全部达成 · 仍可点击任意部位自由加练');
+  assert.equal(nodesWithClass(done, 'vibefit-random')[0].props.disabled, true, 'random pick is disabled once everything is done');
+
+  // domain cards: name + sub + status pill + 2-col move buttons with posture line
+  const cards = nodesWithClass(tree, 'vibefit-domain');
+  assert.equal(cards.length, 5);
+  assert.deepEqual(cards.map((card) => card.props['data-done']), ['true', 'false', 'false', 'true', 'false']);
+  const [waist, shoulder] = cards;
+  assert.equal(textOf(nodesWithClass(waist, 'vibefit-domain-name')[0]), '腰酸');
+  assert.equal(textOf(nodesWithClass(waist, 'vibefit-domain-sub')[0]), '腰椎与侧腰减压');
+  assert.equal(textOf(nodesWithClass(waist, 'vibefit-domain-status')[0]), '✓ 今日已完成');
+  assert.equal(nodesWithClass(waist, 'vibefit-domain-status')[0].props['data-done'], 'true');
+  assert.equal(textOf(nodesWithClass(shoulder, 'vibefit-domain-status')[0]), '待放松');
+  assert.equal(nodesWithClass(shoulder, 'vibefit-domain-status')[0].props['data-done'], 'false');
+  const moves = nodesWithClass(waist, 'vibefit-move');
+  assert.equal(moves.length, 2);
+  assert.equal(nodesWithClass(tree, 'vibefit-move').length, 10, '5 domains × 2 moves');
+  assert.equal(moves[0].type, 'button');
+  assert.equal(moves[0].props['data-vibefit-move'], 'waist_1');
+  assert.equal(textOf(nodesWithClass(moves[0], 'vibefit-move-name')[0]), '站立交扣上举侧腰拉伸');
+  assert.equal(textOf(nodesWithClass(moves[0], 'vibefit-move-posture')[0]), '推椅站立');
+  const calls = [];
+  const wired = vdom(ui('hub'), data, { onStart: (id) => calls.push(id), onRandomStart: () => calls.push('random') });
+  nodesWithClass(wired, 'vibefit-move')[4].props.onClick();
+  nodesWithClass(wired, 'vibefit-random')[0].props.onClick();
+  assert.deepEqual(calls, ['finger_1', 'random'], 'move buttons and the random button route to their handlers');
+
+  // footer: local-storage note + random pick
+  assert.equal(nodesWithClass(tree, 'vibefit-hub-note').length, 1);
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-random')[0]), '随机抽一节跟练');
+});
+
+test('practice-card-head-shows-domain-title-posture-mute-close', () => {
+  const data = buildData();
+  for (const elapsedMs of [0, 20_000]) {
+    // onboarding and HUD share the same card head
+    const tree = vdom(ui('practice', { session: session('waist_1', elapsedMs), isMuted: true }), data);
+    assert.equal(textOf(nodesWithClass(tree, 'vibefit-domain-tag')[0]), '腰酸');
+    assert.equal(textOf(nodesWithClass(tree, 'vibefit-exercise-title')[0]), '站立交扣上举侧腰拉伸');
+    assert.equal(textOf(nodesWithClass(tree, 'vibefit-posture-badge')[0]), '推椅站立');
+    const [mute] = nodesWithClass(tree, 'vibefit-mute');
+    assert.equal(nodesWithClass(tree, 'vibefit-mute').length, 1, 'the speaker lives in the card head');
+    assert.equal(mute.props['data-muted'], 'true');
+    assert.equal(mute.props.title, '取消静音', 'title names the action the click performs');
+    assert.equal(nodesWithClass(tree, 'vibefit-close').length, 1, 'the close lives in the card head');
+    const hud = nodesWithClass(tree, 'vibefit-practice')[0];
+    if (hud) {
+      assert.equal(nodesWithClass(hud, 'vibefit-mute').length, 0, 'no speaker inside the HUD row');
+      assert.equal(nodesWithClass(hud, 'vibefit-close').length, 0, 'no close inside the HUD row');
+    }
+  }
+  const unmuted = vdom(ui('practice', { session: session('waist_1', 0), isMuted: false }), data);
+  assert.equal(nodesWithClass(unmuted, 'vibefit-mute')[0].props['data-muted'], 'false');
+  assert.equal(nodesWithClass(unmuted, 'vibefit-mute')[0].props.title, '静音');
+  // head sits above the media area
+  const tree = vdom(ui('practice', { session: session('waist_1', 20_000) }), data);
+  const order = tree.props.children.map((child) => child.props.className.split(' ')[0]);
+  assert.deepEqual(order, ['vibefit-card-head', 'vibefit-media', 'vibefit-practice'], 'head → media → HUD');
+});
+
+test('onboarding-has-step-progress-bars-and-mute-hint', () => {
+  const data = buildData();
+  // fixture timeline: step2At 7, step3At 14, onboardingSec 19 (prototype L1984–1997)
+  const fills = (elapsedMs) =>
+    nodesWithClass(vdom(ui('practice', { session: session('waist_1', elapsedMs) }), data), 'vibefit-step-fill').map(
+      (node) => node.props.style.width,
+    );
+  assert.deepEqual(fills(0), ['0.0%', '0.0%', '0.0%']);
+  assert.deepEqual(fills(3500), ['50.0%', '0.0%', '0.0%']);
+  assert.deepEqual(fills(10_500), ['100.0%', '50.0%', '0.0%']);
+  assert.deepEqual(fills(16_500), ['100.0%', '100.0%', '50.0%']);
+
+  const tree = vdom(ui('practice', { session: session('waist_1', 10_500), isMuted: true }), data);
+  assert.deepEqual(nodesWithClass(tree, 'vibefit-step').map((node) => node.props['data-active']), ['false', 'true', 'false']);
+  assert.deepEqual(nodesWithClass(tree, 'vibefit-step-label').map(textOf), ['1. 准备姿态', '2. 发力感受', '3. 避坑红线']);
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-step-tag')[0]), '2 / 3 · 发力与酸胀点');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-step-mute-hint')[0]), '默认静音 · 点右上角喇叭听女声讲解');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-skip-hint')[0]), '9s 后收起提示进入纯净跟练');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-skip')[0]), '跳过要点，直接开始 →');
+  assert.equal(nodesWithClass(tree, 'vibefit-media')[0].props['data-phase'], 'onboarding');
+  assert.equal(nodesWithClass(tree, 'vibefit-practice').length, 0, 'no HUD during onboarding');
+  const unmuted = vdom(ui('practice', { session: session('waist_1', 0), isMuted: false }), data);
+  assert.equal(textOf(nodesWithClass(unmuted, 'vibefit-step-mute-hint')[0]), '真人女声同步讲解中');
+  assert.equal(textOf(nodesWithClass(unmuted, 'vibefit-skip-hint')[0]), '19s 后收起提示进入纯净跟练');
+});
+
+test('practice-hud-has-rep-badge-and-progress-bar', () => {
+  const data = buildData();
+  // waist_1: hold, 2 reps of 15.2s; onboarding 19s → t=20 is 1s into rep 1 (move)
+  const tree = vdom(ui('practice', { session: session('waist_1', 20_000) }), data);
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown')[0]), '30');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown-unit')[0]), 's');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-phase-label')[0]), '慢慢到位');
+  assert.equal(nodesWithClass(tree, 'vibefit-phase-label')[0].props['data-kind'], 'move');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-rep-badge')[0]), '第 1 / 2 组');
+  assert.equal(nodesWithClass(tree, 'vibefit-progress-fill')[0].props.style.width, '3.2%', '(20 − 19) / (50 − 19)');
+  assert.equal(nodesWithClass(tree, 'vibefit-media')[0].props['data-phase'], 'practice');
+  assert.equal(nodesWithClass(tree, 'vibefit-help').length, 1, 'peek button');
+  assert.equal(nodesWithClass(tree, 'vibefit-help')[0].props['data-open'], 'false');
+  assert.equal(nodesWithClass(tree, 'vibefit-peek').length, 0, 'peek popover closed by default');
+  assert.equal(nodesWithClass(tree, 'vibefit-onboarding').length, 0, 'no onboarding panel while practicing');
+
+  // t=36 → practiceT 17 → rep 2 (17 ≥ 15.2), 1.8s in → move, switch side
+  const rep2 = vdom(ui('practice', { session: session('waist_1', 36_000) }), data);
+  assert.equal(textOf(nodesWithClass(rep2, 'vibefit-rep-badge')[0]), '第 2 / 2 组');
+  assert.equal(textOf(nodesWithClass(rep2, 'vibefit-phase-label')[0]), '换边到位');
+  // t=25 → practiceT 6 → hold phase, teal solid pill
+  const hold = vdom(ui('practice', { session: session('waist_1', 25_000) }), data);
+  assert.equal(nodesWithClass(hold, 'vibefit-phase-label')[0].props['data-kind'], 'hold');
+  assert.equal(textOf(nodesWithClass(hold, 'vibefit-countdown')[0]), '25');
+  // past the end the bar is clamped full and the countdown floors at 00
+  const late = vdom(ui('practice', { session: session('waist_1', 80_000) }), data);
+  assert.equal(nodesWithClass(late, 'vibefit-progress-fill')[0].props.style.width, '100.0%');
+  assert.equal(textOf(nodesWithClass(late, 'vibefit-countdown')[0]), '00');
+  // eye: single rep → the immersing label instead of a rep counter
+  const eye = vdom(ui('practice', { session: session('eye_1', 30_000) }), data);
+  assert.equal(textOf(nodesWithClass(eye, 'vibefit-rep-badge')[0]), '沉浸放松中');
+  assert.equal(nodesWithClass(eye, 'vibefit-phase-label')[0].props['data-kind'], 'hold');
+});
+
+test('peek-popover-lists-the-three-steps-when-open', () => {
+  const data = buildData();
+  const calls = [];
+  const tree = vdom(ui('practice', { session: session('waist_1', 20_000) }), data, { onTogglePeek: () => calls.push('toggle') }, { peekOpen: true });
+  const [peek] = nodesWithClass(tree, 'vibefit-peek');
+  assert.ok(peek, 'popover rendered inside the media area');
+  assert.equal(nodesWithClass(nodesWithClass(tree, 'vibefit-media')[0], 'vibefit-peek').length, 1);
+  assert.equal(textOf(nodesWithClass(peek, 'vibefit-peek-title')[0]), '动作要点速览');
+  assert.deepEqual(nodesWithClass(peek, 'vibefit-peek-tag').map(textOf), ['1 / 3 · 起立准备', '2 / 3 · 发力与酸胀点', '3 / 3 · 避坑红线']);
+  assert.deepEqual(nodesWithClass(peek, 'vibefit-peek-item').map(textOf), ['起立准备：站直延展脊柱', '呼气侧弯：找到发力酸胀点', '保持躯干稳定别屏息']);
+  assert.equal(nodesWithClass(peek, 'vibefit-peek-detail').length, 0, 'popover lists titles only (prototype L1612)');
+  nodesWithClass(peek, 'vibefit-peek-close')[0].props.onClick();
+  nodesWithClass(tree, 'vibefit-help')[0].props.onClick();
+  assert.deepEqual(calls, ['toggle', 'toggle'], 'close link and ? button both toggle');
+  assert.equal(nodesWithClass(tree, 'vibefit-help')[0].props['data-open'], 'true');
+  // never during onboarding, even with a stale open flag
+  assert.equal(nodesWithClass(vdom(ui('practice', { session: session('waist_1', 1000) }), data, {}, { peekOpen: true }), 'vibefit-peek').length, 0);
+});
+
+test('media-area-mirrors-gif-load-state-and-eye-stage', () => {
+  const data = buildData();
+  const practice = (view, handlers = {}, id = 'waist_1') =>
+    vdom(ui('practice', { session: session(id, 20_000) }), data, handlers, view);
+  // default = loading: spinner + hint, no <img> yet
+  const loading = practice({});
+  assert.equal(nodesWithClass(loading, 'vibefit-media')[0].props['data-visual'], 'loading');
+  assert.equal(nodesWithClass(loading, 'vibefit-spinner').length, 1);
+  assert.equal(textOf(nodesWithClass(loading, 'vibefit-media-hint')[0]), '正在加载连续动作示范...');
+  assert.equal(nodesWithClass(loading, 'vibefit-gif')[0].props['data-pending'], 'true', 'the <img> is mounted (so it loads) but hidden until onLoad');
+  // ready: the gif itself, load/error callbacks report the gif id
+  const events = [];
+  const ready = practice({ gifStatus: 'ready' }, { onGifLoad: (id) => events.push(['load', id]), onGifError: (id) => events.push(['error', id]) });
+  const img = nodesWithClass(ready, 'vibefit-gif')[0];
+  assert.equal(nodesWithClass(ready, 'vibefit-media')[0].props['data-visual'], 'gif');
+  assert.equal(img.props.src, 'vibefit-assets/gif/waist_1.gif');
+  assert.equal(nodesWithClass(ready, 'vibefit-spinner').length, 0);
+  img.props.onLoad();
+  img.props.onError();
+  assert.deepEqual(events, [['load', 'waist_1'], ['error', 'waist_1']]);
+  // error: breathing-ring fallback carrying the prototype's degraded copy
+  const error = practice({ gifStatus: 'error' });
+  assert.equal(nodesWithClass(error, 'vibefit-media')[0].props['data-visual'], 'fallback');
+  assert.equal(nodesWithClass(error, 'vibefit-gif').length, 0);
+  assert.equal(nodesWithClass(error, 'vibefit-spinner').length, 0);
+  assert.equal(nodesWithClass(error, 'vibefit-halo').length, 2, 'double halo');
+  assert.equal(textOf(nodesWithClass(error, 'vibefit-breathing-text')[0]), '外网动作库连接受限，请跟随语音与要点完成本节放松');
+  // eye pose: gradient stage, halos, eye icon and the eyePrompt (gif state irrelevant)
+  const eye = practice({ gifStatus: 'error' }, {}, 'eye_1');
+  assert.equal(nodesWithClass(eye, 'vibefit-media')[0].props['data-visual'], 'eye');
+  assert.equal(nodesWithClass(eye, 'vibefit-halo').length, 2);
+  assert.equal(nodesWithClass(eye, 'vibefit-eye-icon').length, 1);
+  assert.equal(nodesWithClass(eye, 'vibefit-gif').length, 0);
+  assert.equal(textOf(nodesWithClass(eye, 'vibefit-breathing-text')[0]), '请把视线移向 6 米外 · 慢速完全眨眼');
+  // the hidden <audio> rides along in every practice media area
+  assert.equal(nodesWithClass(eye, 'vibefit-audio').length, 1);
+});
+
+test('celebrating-overlays-the-media-with-check-and-progress', () => {
+  const data = buildData();
+  const tree = vdom(ui('celebrating', { session: session('waist_1', 50_000), completedDomains: ['waist'] }), data);
+  assert.equal(tree.props['data-view'], 'celebrating');
+  const media = nodesWithClass(tree, 'vibefit-media')[0];
+  assert.equal(media.props['data-phase'], 'practice', 'keeps the tall practice stage');
+  const [overlay] = nodesWithClass(media, 'vibefit-celebrating');
+  assert.ok(overlay, 'completion overlay covers the media area, not the whole card');
+  assert.equal(nodesWithClass(overlay, 'vibefit-celebrate-icon').length, 1, 'teal check disc');
+  assert.equal(textOf(nodesWithClass(overlay, 'vibefit-celebrate-text')[0]), '「腰酸」今日放松已完成');
+  assert.equal(textOf(nodesWithClass(overlay, 'vibefit-celebrate-sub')[0]), '今日保养进度 1 / 5 · 即将自动关闭');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-domain-tag')[0]), '腰酸', 'card head still shows the finished exercise');
+  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown')[0]), '00');
+  assert.equal(nodesWithClass(tree, 'vibefit-progress-fill')[0].props.style.width, '100.0%');
+  assert.equal(nodesWithClass(tree, 'vibefit-help')[0].props['data-open'], 'false', 'the ? button stays (baseline proto-6), popover closed');
+  assert.equal(nodesWithClass(tree, 'vibefit-peek').length, 0, 'no popover on the done card');
+  const all = vdom(ui('celebrating', { session: session('waist_1', 50_000), completedDomains: ALL }), data);
+  assert.equal(textOf(nodesWithClass(all, 'vibefit-celebrate-sub')[0]), '今日 5/5 全部达成 · 当天后续不再自动弹窗');
 });
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -227,6 +466,23 @@ function parseRules(rawCss) {
 
 const selectorRules = (css) => parseRules(css).filter((rule) => rule.kind === 'rule');
 
+// Split a selector list on top-level commas only (`:where(h3, p)` is one).
+function splitSelectors(prelude) {
+  const out = [];
+  let depth = 0;
+  let current = '';
+  for (const ch of prelude) {
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    if (ch === ',' && depth === 0) {
+      out.push(current);
+      current = '';
+    } else current += ch;
+  }
+  out.push(current);
+  return out;
+}
+
 test('style-text-covers-every-rendered-class', () => {
   assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
   const data = buildData();
@@ -255,12 +511,14 @@ test('style-text-covers-every-rendered-class', () => {
   const classes = new Set();
   for (const tree of trees) collectClassNames(tree, classes);
   assert.ok(classes.size >= 25, `the sweep renders every view (${classes.size} distinct classes)`);
+  // Comments stripped: a class named in a comment is not a selector.
+  const css = STYLE_TEXT.replace(/\/\*[\s\S]*?\*\//g, '');
   const missing = [];
   for (const token of classes) {
     if (!token.startsWith('vibefit-')) continue;
     // Whole-token match: `.vibefit-pill` must not be satisfied by `.vibefit-pill-badge`.
     const selector = new RegExp('\\.' + token + '(?![\\w-])');
-    if (!selector.test(STYLE_TEXT)) missing.push(token);
+    if (!selector.test(css)) missing.push(token);
   }
   assert.deepEqual(missing, [], 'every vibefit-* class has a selector in STYLE_TEXT');
 });
@@ -271,7 +529,7 @@ test('style-text-has-no-host-global-selectors', () => {
   assert.ok(rules.length >= 20, `stylesheet has real rules (${rules.length})`);
   const offenders = [];
   for (const rule of rules) {
-    for (const selector of rule.prelude.split(',')) {
+    for (const selector of splitSelectors(rule.prelude)) {
       const s = selector.trim();
       // Every selector (also inside @media groups) is scoped to the plugin root
       // prefix; nothing targets body/html/:root/*, host ids, or `.dsw-` classes.

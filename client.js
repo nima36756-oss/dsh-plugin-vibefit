@@ -793,70 +793,73 @@ window.__ModuleLoader__.load({
    restores direct children — the root and every control opt back in. */
 .vibefit-overlay, .vibefit-overlay * { pointer-events: auto; }
 
+/* ── root: pinned to the viewport's bottom-right (prototype L178) ── */
 .vibefit-overlay {
   position: fixed;
   right: 24px;
   bottom: 80px;
   z-index: 1;
-  max-width: 404px;
+  max-width: calc(100vw - 48px);
   color: #0F172A;
   font-family: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   font-size: 12px;
-  line-height: 1.4;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  -webkit-user-select: none;
 }
-.vibefit-overlay button {
+.vibefit-overlay *,
+.vibefit-overlay *::before,
+.vibefit-overlay *::after { box-sizing: border-box; }
+/* Element resets at zero added specificity (:where) so the class rules
+   below always win regardless of order. */
+.vibefit-overlay :where(h3, p) { margin: 0; }
+.vibefit-overlay :where(button) {
   font: inherit;
   color: inherit;
   margin: 0;
   padding: 0;
-  border: none;
+  border: 0;
   background: none;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
+.vibefit-overlay :where(button:disabled) { cursor: default; }
+.vibefit-icon { display: block; width: 16px; height: 16px; flex: none; } /* lucide w-4 h-4 */
 
-/* ── pill ── */
+/* ── pill (studio-pill + L181–189) ── */
 .vibefit-pill {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 14px;
+  padding: 8px 14px 8px 10px;
   border-radius: 9999px;
   background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   box-shadow: 0 12px 30px -6px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
-  font-size: 12px;
-  font-weight: 500;
   color: #1E293B;
-  cursor: pointer;
   transition: transform 0.15s ease, box-shadow 0.15s ease;
 }
-.vibefit-pill::before {
-  content: '';
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #0D9488;
-}
 .vibefit-pill:hover { transform: translateY(-1px); }
-.vibefit-pill-title { white-space: nowrap; }
+.vibefit-pill-dot { flex: none; width: 8px; height: 8px; border-radius: 9999px; background: #0D9488; }
+.vibefit-pill-title { font-size: 12px; font-weight: 500; white-space: nowrap; }
 .vibefit-pill-badge {
   padding: 2px 6px;
-  border-radius: 999px;
+  border-radius: 9999px;
   background: #F1F5F9;
-  font-size: 11px;
   color: #475569;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 
-/* ── card shell (hub / practice / celebrating) ── */
+/* ── card shell: studio-card rounded-[24px] (L193 / L229) ── */
 .vibefit-overlay[data-view="hub"],
 .vibefit-overlay[data-view="practice"],
 .vibefit-overlay[data-view="celebrating"] {
-  width: 384px;
+  width: 400px;
   background: #FFFFFF;
   border-radius: 24px;
   overflow: hidden;
@@ -864,127 +867,12 @@ window.__ModuleLoader__.load({
     0 28px 70px -14px rgba(15, 23, 42, 0.16),
     0 10px 24px -8px rgba(15, 23, 42, 0.07),
     0 0 0 1px rgba(15, 23, 42, 0.07);
+  transition: width 0.3s ease;
 }
 .vibefit-overlay[data-view="practice"],
-.vibefit-overlay[data-view="celebrating"] { width: 404px; }
+.vibefit-overlay[data-view="celebrating"] { width: 416px; }
 
-/* ── hub ── (the fixed root already positions the absolute close button) */
-.vibefit-hub-title {
-  padding: 16px 56px 12px 20px;
-  font-size: 15px;
-  font-weight: 600;
-  border-bottom: 1px solid #F1F5F9;
-}
-.vibefit-overlay[data-view="hub"] .vibefit-close {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-}
-.vibefit-domain {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin: 12px 16px 0;
-  padding: 10px 12px;
-  border: 1px solid #E2E8F0;
-  border-radius: 14px;
-}
-.vibefit-domain:last-of-type { margin-bottom: 16px; }
-.vibefit-domain-head {
-  grid-column: 1 / -1;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-.vibefit-domain-name { font-size: 13px; font-weight: 600; }
-.vibefit-domain-done { font-size: 11px; color: #0D9488; }
-.vibefit-domain .vibefit-move {
-  text-align: left;
-  padding: 6px 8px;
-  border-radius: 10px;
-  border: 1px solid #E2E8F0;
-  background: #F8FAFC;
-  cursor: pointer;
-  font-size: 11px;
-  color: #1E293B;
-  transition: background 0.15s ease;
-}
-.vibefit-domain .vibefit-move:hover { background: #F1F5F9; }
-
-/* ── media area ── */
-.vibefit-media {
-  width: 100%;
-  height: 248px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #FFFFFF;
-  overflow: hidden;
-}
-.vibefit-onboarding + .vibefit-media { height: 156px; }
-.vibefit-gif { height: 100%; width: auto; max-width: 100%; object-fit: contain; }
-.vibefit-audio { display: none; }
-
-/* ── onboarding ── */
-.vibefit-onboarding {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  margin: 10px 14px 12px;
-  padding: 12px 14px;
-  background: #F8FAFC;
-  border: 1px solid #F1F5F9;
-  border-radius: 16px;
-}
-.vibefit-step-tag { font-size: 11px; font-weight: 600; color: #0D9488; margin-bottom: 4px; }
-.vibefit-step-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
-.vibefit-step-detail { font-size: 12px; color: #64748B; line-height: 1.5; }
-.vibefit-skip {
-  margin-top: 10px;
-  padding: 6px 12px;
-  border-radius: 10px;
-  background: #0F172A;
-  color: #fff;
-  font-size: 12px;
-  cursor: pointer;
-}
-.vibefit-skip-hint { margin-top: 6px; font-size: 11px; color: #94A3B8; }
-
-/* ── practice bar ── */
-.vibefit-practice {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 20px 14px;
-  border-top: 1px solid #F1F5F9;
-}
-.vibefit-countdown {
-  font-size: 30px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-}
-.vibefit-phase-label {
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: #0D9488;
-  color: #fff;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-.vibefit-immersing { font-size: 11px; color: #94A3B8; }
-.vibefit-help {
-  width: 26px;
-  height: 26px;
-  border-radius: 999px;
-  border: 1px solid #E2E8F0;
-  background: #fff;
-  color: #64748B;
-  font-size: 12px;
-  cursor: pointer;
-}
+/* ── speaker / close (w-8 h-8 rounded-full; L203–208, L249–258, L1141–1156) ── */
 .vibefit-mute,
 .vibefit-close {
   display: inline-flex;
@@ -992,47 +880,396 @@ window.__ModuleLoader__.load({
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 999px;
-  border: none;
+  border-radius: 9999px;
   background: transparent;
   color: #94A3B8;
-  font-size: 14px;
-  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
 }
-.vibefit-mute[data-muted="false"] { background: #F0FDFA; color: #0D9488; }
-.vibefit-mute[data-muted="true"] { filter: grayscale(1); opacity: 0.6; }
+.vibefit-mute:hover,
+.vibefit-close:hover { color: #334155; background: #F1F5F9; }
+.vibefit-mute[data-muted="false"] { background: #F0FDFA; color: #0F766E; }
+.vibefit-mute[data-muted="false"]:hover { background: #CCFBF1; }
+.vibefit-hub-actions,
+.vibefit-card-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 
-/* ── celebrating ── */
-.vibefit-celebrating { padding: 28px 20px; text-align: center; }
-.vibefit-celebrate-text { font-size: 16px; font-weight: 600; color: #0D9488; }
+/* ── hub head (L194–210) ── */
+.vibefit-hub-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid #F1F5F9;
+}
+.vibefit-hub-head-text { min-width: 0; }
+.vibefit-hub-title-row { display: flex; align-items: center; gap: 8px; }
+.vibefit-hub-title { font-size: 15px; font-weight: 600; color: #0F172A; line-height: 1.333; }
+.vibefit-hub-progress {
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: #F0FDFA;
+  color: #0F766E;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vibefit-hub-subtitle { margin-top: 2px; font-size: 11px; color: #94A3B8; line-height: 1.333; }
 
-/* ── breathing ring (eye poses / gif fallback) ── */
-.vibefit-breathing {
+/* ── hub domain list + cards (L212, L1935–1955) ── */
+.vibefit-domain-list { padding: 14px; max-height: 380px; overflow-y: auto; }
+.vibefit-domain-list > * + * { margin-top: 8px; }
+.vibefit-domain-list::-webkit-scrollbar { width: 5px; height: 5px; }
+.vibefit-domain-list::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 9999px; }
+.vibefit-domain {
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(226, 232, 240, 0.8);
+  background: #FFFFFF;
+}
+.vibefit-domain[data-done="true"] { border-color: rgba(153, 246, 228, 0.8); background: rgba(240, 253, 250, 0.3); }
+.vibefit-domain-head { display: flex; align-items: center; justify-content: space-between; }
+.vibefit-domain-name-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.vibefit-domain-name { font-size: 13px; font-weight: 600; color: #0F172A; white-space: nowrap; }
+.vibefit-domain-sub { font-size: 11px; color: #94A3B8; white-space: nowrap; }
+.vibefit-domain-status {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: #F1F5F9;
+  color: #64748B;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.vibefit-domain-status[data-done="true"] { background: #CCFBF1; color: #115E59; }
+.vibefit-move-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+.vibefit-move {
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: #F8FAFC;
+  border: 1px solid rgba(226, 232, 240, 0.6);
+  text-align: left;
+  transition: background-color 0.15s ease;
+}
+.vibefit-move:hover { background: #F1F5F9; }
+.vibefit-move-name {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+  color: #1E293B;
+}
+.vibefit-move-posture { display: block; margin-top: 2px; font-size: 10px; color: #94A3B8; }
+
+/* ── hub foot (L216–225) ── */
+.vibefit-hub-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+  background: rgba(248, 250, 252, 0.8);
+  border-top: 1px solid #F1F5F9;
+}
+.vibefit-hub-note { font-size: 11px; color: #64748B; }
+.vibefit-random {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: #0F172A;
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+.vibefit-random:hover { background: #1E293B; }
+.vibefit-random:disabled { opacity: 0.5; }
+.vibefit-random .vibefit-icon { width: 14px; height: 14px; } /* w-3.5 h-3.5 */
+
+/* ── practice card head (L232–262) ── */
+.vibefit-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 16px 20px 10px;
+  background: #FFFFFF;
+}
+.vibefit-card-head-text { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.vibefit-domain-tag {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  background: #F1F5F9;
+  color: #475569;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.vibefit-exercise-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  color: #0F172A;
+}
+.vibefit-posture-badge {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #F0FDFA;
+  color: #0F766E;
+  font-size: 10px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+/* ── media stage: h-40 → h-64 (L286, L1979, L2019) ── */
+.vibefit-media {
   position: relative;
+  width: 100%;
+  height: 160px;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 140px;
-  height: 140px;
-  color: #0F766E;
+  background: #FFFFFF;
+  overflow: hidden;
+  transition: height 0.3s ease;
 }
-.vibefit-ring {
-  position: absolute;
-  inset: 0;
+.vibefit-media[data-phase="practice"] { height: 256px; }
+.vibefit-audio { display: none; }
+.vibefit-media-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 0 24px;
+  text-align: center;
+  font-size: 12px;
+  color: #94A3B8;
+}
+.vibefit-spinner {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  border: 2px solid #E2E8F0;
+  border-top-color: #0D9488;
+  animation: vibefit-spin 1s linear infinite; /* animate-spin */
+}
+@keyframes vibefit-spin { to { transform: rotate(360deg); } }
+.vibefit-media-hint { font-size: 11px; color: #94A3B8; }
+.vibefit-gif {
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.vibefit-gif[data-pending="true"] { display: none; } /* mounted (so it loads) but unseen until onLoad */
+
+/* ── eye relief stage (L313–324) ── */
+.vibefit-eye-stage {
   width: 100%;
   height: 100%;
-  animation: vibefit-breathe 6s ease-in-out infinite;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 24px;
+  text-align: center;
+  background: linear-gradient(to bottom, #FFFFFF, rgba(240, 253, 250, 0.4));
 }
+.vibefit-halo-wrap { position: relative; width: 112px; height: 112px; display: flex; align-items: center; justify-content: center; }
+.vibefit-halo { position: absolute; border-radius: 9999px; animation: vibefit-breathe 6s ease-in-out infinite; /* eye-halo-anim */ }
+.vibefit-halo-a { inset: 0; background: rgba(45, 212, 191, 0.15); }
+.vibefit-halo-b { inset: 12px; background: rgba(20, 184, 166, 0.15); animation-delay: -1.5s; }
+.vibefit-eye-icon {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 9999px;
+  background: rgba(13, 148, 136, 0.1);
+  border: 1px solid rgba(13, 148, 136, 0.3);
+  color: #0F766E;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.vibefit-eye-icon .vibefit-icon { width: 24px; height: 24px; } /* w-6 h-6 */
+.vibefit-breathing-text { margin-top: 10px; font-size: 13px; font-weight: 500; color: #334155; line-height: 1.5; text-align: center; }
 @keyframes vibefit-breathe {
   0%, 100% { transform: scale(0.88); opacity: 0.55; }
   50% { transform: scale(1.14); opacity: 0.95; }
 }
-.vibefit-breathing-text {
-  font-size: 13px;
-  font-weight: 500;
+
+/* ── quick-peek popover (L327–333) ── */
+.vibefit-peek {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 8px;
+  z-index: 20;
+  padding: 14px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid #E2E8F0;
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -4px rgba(0, 0, 0, 0.1); /* shadow-lg */
+  font-size: 12px;
+  text-align: left;
+}
+.vibefit-peek-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.vibefit-peek-title { font-size: 12px; font-weight: 600; color: #0F172A; }
+.vibefit-peek-close { font-size: 12px; color: #94A3B8; transition: color 0.15s ease; }
+.vibefit-peek-close:hover { color: #334155; }
+.vibefit-peek-list > * + * { margin-top: 6px; }
+.vibefit-peek-step { display: flex; align-items: baseline; gap: 6px; line-height: 1.625; }
+.vibefit-peek-tag { flex: none; font-size: 11px; font-weight: 500; color: #0D9488; white-space: nowrap; }
+.vibefit-peek-item { font-size: 11px; font-weight: 600; color: #1E293B; }
+
+/* ── completion overlay (L336–342) ── */
+.vibefit-celebrating {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 24px;
   text-align: center;
-  padding: 0 12px;
-  color: #0F766E;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(2px);
+  -webkit-backdrop-filter: blur(2px);
+}
+.vibefit-celebrate-icon {
+  width: 48px;
+  height: 48px;
+  margin-bottom: 10px;
+  border-radius: 9999px;
+  background: #F0FDFA;
+  color: #0D9488;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.vibefit-celebrate-icon .vibefit-icon { width: 24px; height: 24px; }
+.vibefit-celebrate-text { font-size: 15px; font-weight: 600; color: #0F172A; line-height: 1.333; }
+.vibefit-celebrate-sub { margin-top: 4px; font-size: 12px; color: #64748B; line-height: 1.333; }
+
+/* ── onboarding panel (L348–392) ── */
+.vibefit-onboarding { padding: 8px 20px 16px; background: #FFFFFF; }
+.vibefit-onboarding > * + * { margin-top: 12px; } /* space-y-3 */
+.vibefit-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.vibefit-step-bar { height: 4px; border-radius: 9999px; background: #F1F5F9; overflow: hidden; }
+.vibefit-step-fill { height: 100%; background: #0D9488; transition: width 0.1s ease; }
+.vibefit-step-label { margin-top: 4px; font-size: 10px; font-weight: 500; color: #94A3B8; }
+.vibefit-step[data-active="true"] .vibefit-step-label { font-weight: 600; color: #0F172A; }
+.vibefit-step-card {
+  min-height: 92px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 14px;
+  border-radius: 16px;
+  background: #F8FAFC;
+  border: 1px solid #F1F5F9;
+}
+.vibefit-step-card > * + * { margin-top: 4px; } /* space-y-1 */
+.vibefit-step-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.vibefit-step-tag { font-size: 11px; font-weight: 600; color: #0F766E; white-space: nowrap; }
+.vibefit-step-mute-hint { font-size: 10px; color: #94A3B8; text-align: right; }
+.vibefit-step-title { font-size: 14px; font-weight: 600; color: #0F172A; line-height: 1.375; } /* leading-snug */
+.vibefit-step-detail { font-size: 12px; color: #475569; line-height: 1.625; } /* leading-relaxed */
+.vibefit-onboarding-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; font-size: 12px; }
+.vibefit-skip-hint { font-size: 11px; color: #94A3B8; font-variant-numeric: tabular-nums; }
+.vibefit-skip {
+  flex: none;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: #0F172A;
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+.vibefit-skip:hover { background: #1E293B; }
+
+/* ── practice HUD (L397–439) ── */
+.vibefit-practice { background: #FFFFFF; border-top: 1px solid #F1F5F9; }
+.vibefit-practice-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; }
+.vibefit-practice-left { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.vibefit-countdown-group { display: flex; align-items: baseline; gap: 2px; }
+.vibefit-countdown {
+  font-size: 30px;
+  line-height: 1; /* leading-none */
+  font-weight: 600;
+  letter-spacing: -0.025em; /* tracking-tight */
+  color: #0F172A;
+  font-variant-numeric: tabular-nums;
+}
+.vibefit-countdown-unit { font-size: 12px; font-weight: 500; color: #94A3B8; }
+.vibefit-phase-group { display: flex; align-items: center; gap: 6px; }
+.vibefit-phase-label {
+  padding: 2px 10px;
+  border-radius: 6px; /* rounded-md */
+  border: 1px solid transparent;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: #0D9488;
+  color: #FFFFFF;
+}
+.vibefit-phase-label[data-kind="move"] { background: #F0FDFA; color: #115E59; border-color: #99F6E4; }
+.vibefit-phase-label[data-kind="relax"] { background: #F1F5F9; color: #334155; }
+.vibefit-rep-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  font-size: 12px;
+  color: #94A3B8;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vibefit-practice-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.vibefit-help {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  border: 1px solid #E2E8F0;
+  background: transparent;
+  color: #64748B;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.vibefit-help:hover,
+.vibefit-help[data-open="true"] { background: #F8FAFC; color: #0F172A; }
+.vibefit-progress { width: 100%; height: 4px; background: #F1F5F9; overflow: hidden; }
+.vibefit-progress-fill { height: 100%; background: #0D9488; transition: width 0.15s ease; }
+
+@media (prefers-reduced-motion: reduce) {
+  .vibefit-halo,
+  .vibefit-spinner { animation: none; }
+  .vibefit-media,
+  .vibefit-step-fill,
+  .vibefit-progress-fill,
+  .vibefit-pill,
+  .vibefit-overlay[data-view="hub"],
+  .vibefit-overlay[data-view="practice"],
+  .vibefit-overlay[data-view="celebrating"] { transition: none; }
 }
 `;
 
@@ -1074,29 +1311,50 @@ window.__ModuleLoader__.load({
     // ═════════════════════════════════════════════════════════════════════
     // Overlay renderer (Task 8)
     //
-    // renderVibeFit(h, ui, data, str, handlers) → vdom is pure: `h` is
-    // React.createElement, `ui` is the store snapshot, `data` the exercise
+    // renderVibeFit(h, ui, data, str, handlers, view) → vdom is pure: `h` is
+    // React.createElement, `ui` the store snapshot, `data` the exercise
     // library, `str` merged over the Chinese defaults below (Task 9 layers
-    // ctx.locale over these keys), and `handlers` the six callbacks. Phase
-    // labels are a fixed mode table, not locale strings.
+    // ctx.locale over these keys), `handlers` the callbacks and `view` the
+    // component-local UI state ({peekOpen, gifStatus}). The element tree
+    // mirrors reference-prototype/vibefit_v1_reference.html one-to-one —
+    // pill L178–190, hub L191–226 + domain cards L1921–1958, card head
+    // L229–252, media L284–337, onboarding L345–393, HUD L397–440 — and every
+    // Tailwind atomic class of the prototype is translated in STYLE_TEXT.
+    // Phase labels are a fixed mode table, not locale strings. Deliberately
+    // omitted from the prototype: the drag handles (no drag in the v1
+    // reducer) and the pause/resume button (no pause event either).
     // ═════════════════════════════════════════════════════════════════════
 
     const DEFAULT_STRINGS = {
       pillIdle: '工位放松',
       pillDone: '今日已放松',
-      hubTitle: '选择一个动作开始放松',
-      countdownHint: '后进入纯净跟练',
-      skip: '跳过要点 →',
-      immersing: '纯净跟练',
+      hubTitle: '五大久坐痛点放松',
+      hubSubtitle: '点选任意痛点立即跟练 · 完整做完才计入今日达成',
+      hubSubtitleDone: '今日目标已全部达成 · 仍可点击任意部位自由加练',
+      hubNote: '本地存储 · DSH_HOME/vibefit/',
+      randomStart: '随机抽一节跟练',
+      domainDone: '✓ 今日已完成',
+      domainTodo: '待放松',
+      close: '关闭',
+      stepLabels: ['1. 准备姿态', '2. 发力感受', '3. 避坑红线'],
+      countdownHint: '后收起提示进入纯净跟练',
+      skip: '跳过要点，直接开始 →',
+      muteHintMuted: '默认静音 · 点右上角喇叭听女声讲解',
+      muteHintUnmuted: '真人女声同步讲解中',
+      gifLoading: '正在加载连续动作示范...',
+      gifError: '外网动作库连接受限，请跟随语音与要点完成本节放松',
+      peekTitle: '动作要点速览',
+      peekClose: '收起',
+      helpHint: '查看动作要点',
+      immersing: '沉浸放松中',
       muteOn: '静音',
       muteOff: '取消静音',
-      close: '关闭',
-      helpHint: '速览要点',
-      domainDone: '✓ 已完成',
+      celebrateClosing: '即将自动关闭',
+      celebrateAllDone: '当天后续不再自动弹窗',
     };
 
     const PHASE_LABELS = {
-      hold: ['慢慢到位', '定格保持', '慢慢回正'],
+      hold: ['慢慢到位', '定格保持', '慢慢回正', '换边到位'], // [3] = move phase of a unilateral rep 2 (prototype L1470)
       rhythmic: ['上抬', '慢落'],
       eye: ['远眺闭眼'],
     };
@@ -1109,31 +1367,436 @@ window.__ModuleLoader__.load({
       if (mode === 'eye') return PHASE_LABELS.eye[0];
       const ph = phaseOf(ex, tSec);
       if (mode === 'rhythmic') return ph === 'move' ? PHASE_LABELS.rhythmic[0] : PHASE_LABELS.rhythmic[1];
-      return PHASE_LABELS.hold[ph === 'move' ? 0 : ph === 'hold' ? 1 : 2];
+      if (ph === 'move') {
+        const switchingSide = repTiming(ex, tSec).repIndex > 0 && !!ex?.practice?.unilateral;
+        return PHASE_LABELS.hold[switchingSide ? 3 : 0];
+      }
+      return PHASE_LABELS.hold[ph === 'hold' ? 1 : 2];
     }
 
-    function mediaDom(h, ex, handlers) {
-      const audio = h('audio', {
-        className: 'vibefit-audio',
-        preload: 'auto',
-        ref: handlers.onAttachAudio,
-      });
-      const visual = ex.gifId
-        ? h('img', { className: 'vibefit-gif', src: `${GIF_BASE}/${ex.gifId}.gif`, alt: ex.zhName })
-        : h(
+    // Inline lucide glyphs (24×24, stroke = currentColor). The prototype
+    // loads lucide from a CDN; the overlay cannot, so the six icons it uses
+    // are inlined as vdom. Children are spread as arguments, never arrays,
+    // so React raises no key warnings.
+    function icon(h, name, className) {
+      const path = (d) => h('path', { d });
+      const shapes = {
+        'volume-x': [
+          h('polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }),
+          h('line', { x1: '22', x2: '16', y1: '9', y2: '15' }),
+          h('line', { x1: '16', x2: '22', y1: '9', y2: '15' }),
+        ],
+        'volume-2': [
+          h('polygon', { points: '11 5 6 9 2 9 2 15 6 15 11 19 11 5' }),
+          path('M15.54 8.46a5 5 0 0 1 0 7.07'),
+          path('M19.07 4.93a10 10 0 0 1 0 14.14'),
+        ],
+        x: [path('M18 6 6 18'), path('m6 6 12 12')],
+        eye: [path('M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z'), h('circle', { cx: '12', cy: '12', r: '3' })],
+        check: [path('M20 6 9 17l-5-5')],
+        shuffle: [
+          path('M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22'),
+          path('m18 2 4 4-4 4'),
+          path('M2 6h1.9c1.5 0 2.9.9 3.6 2.2'),
+          path('M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8'),
+          path('m18 14 4 4-4 4'),
+        ],
+      };
+      return h(
+        'svg',
+        {
+          className,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: '2',
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': 'true',
+        },
+        ...(shapes[name] || []),
+      );
+    }
+
+    // Speaker button (prototype renderSpeakerButtons L1141–1156): muted →
+    // slate volume-x; unmuted → teal-50 disc with volume-2.
+    function muteButton(h, isMuted, s, handlers) {
+      return h(
+        'button',
+        {
+          className: 'vibefit-mute',
+          type: 'button',
+          'data-muted': isMuted ? 'true' : 'false',
+          title: isMuted ? s.muteOff : s.muteOn,
+          onClick: () => handlers.onToggleMute?.(),
+        },
+        icon(h, isMuted ? 'volume-x' : 'volume-2', 'vibefit-icon'),
+      );
+    }
+
+    function closeButton(h, s, handlers) {
+      return h(
+        'button',
+        { className: 'vibefit-close', type: 'button', title: s.close, onClick: () => handlers.onClose?.() },
+        icon(h, 'x', 'vibefit-icon'),
+      );
+    }
+
+    // ── pill (prototype L181–190) ──
+
+    function pillDom(h, doneCount, total, s, handlers) {
+      const title = total > 0 && doneCount >= total ? s.pillDone : s.pillIdle;
+      return h(
+        'button',
+        {
+          className: 'vibefit-pill',
+          type: 'button',
+          'data-vibefit-pill': 'true',
+          onClick: () => handlers.onPillClick?.(),
+        },
+        h('span', { className: 'vibefit-pill-dot' }),
+        h('span', { className: 'vibefit-pill-title' }, title),
+        h('span', { className: 'vibefit-pill-badge' }, `${doneCount}/${total}`),
+      );
+    }
+
+    // ── hub (prototype L193–226 + domain cards L1921–1958) ──
+
+    function hubDom(h, record, data, doneCount, total, s, handlers) {
+      const completed = Array.isArray(record.completedDomains) ? record.completedDomains : [];
+      const domains = Array.isArray(data?.painDomains) ? data.painDomains : [];
+      const exercises = (data && data.exercises) || {};
+      const allDone = total > 0 && doneCount >= total;
+
+      const head = h(
+        'div',
+        { className: 'vibefit-hub-head', key: 'hub-head' },
+        h(
+          'div',
+          { className: 'vibefit-hub-head-text' },
+          h(
             'div',
-            { className: 'vibefit-breathing' },
+            { className: 'vibefit-hub-title-row' },
+            h('h3', { className: 'vibefit-hub-title' }, s.hubTitle),
+            h('span', { className: 'vibefit-hub-progress' }, `今日 ${doneCount}/${total}`),
+          ),
+          h('p', { className: 'vibefit-hub-subtitle' }, allDone ? s.hubSubtitleDone : s.hubSubtitle),
+        ),
+        h('div', { className: 'vibefit-hub-actions' }, muteButton(h, !!record.isMuted, s, handlers), closeButton(h, s, handlers)),
+      );
+
+      const list = h(
+        'div',
+        { className: 'vibefit-domain-list', key: 'domain-list' },
+        ...domains.map((domain) => {
+          const isDone = completed.includes(domain.id);
+          return h(
+            'div',
+            { className: 'vibefit-domain', 'data-domain': domain.id, 'data-done': isDone ? 'true' : 'false', key: domain.id },
             h(
-              'svg',
-              { className: 'vibefit-ring', viewBox: '0 0 100 100' },
-              h('circle', { cx: '50', cy: '50', r: '40', fill: 'none', stroke: 'currentColor', strokeWidth: '4' }),
+              'div',
+              { className: 'vibefit-domain-head' },
+              h(
+                'div',
+                { className: 'vibefit-domain-name-group' },
+                h('span', { className: 'vibefit-domain-name' }, domain.name),
+                domain.sub ? h('span', { className: 'vibefit-domain-sub' }, domain.sub) : null,
+              ),
+              h(
+                'span',
+                { className: 'vibefit-domain-status', 'data-done': isDone ? 'true' : 'false' },
+                isDone ? s.domainDone : s.domainTodo,
+              ),
             ),
-            h('div', { className: 'vibefit-breathing-text' }, ex.zhName),
+            h(
+              'div',
+              { className: 'vibefit-move-grid' },
+              ...domain.moves.map((moveId) => {
+                const ex = exercises[moveId];
+                if (!ex) return null;
+                return h(
+                  'button',
+                  {
+                    className: 'vibefit-move',
+                    type: 'button',
+                    'data-vibefit-move': moveId,
+                    key: moveId,
+                    onClick: () => handlers.onStart?.(moveId),
+                  },
+                  h('span', { className: 'vibefit-move-name' }, ex.zhName),
+                  ex.postureTag ? h('span', { className: 'vibefit-move-posture' }, ex.postureTag) : null,
+                );
+              }),
+            ),
           );
-      return h('div', { className: 'vibefit-media', key: 'media' }, audio, visual);
+        }),
+      );
+
+      const foot = h(
+        'div',
+        { className: 'vibefit-hub-foot', key: 'hub-foot' },
+        h('span', { className: 'vibefit-hub-note' }, s.hubNote),
+        h(
+          'button',
+          { className: 'vibefit-random', type: 'button', disabled: allDone, onClick: () => handlers.onRandomStart?.() },
+          icon(h, 'shuffle', 'vibefit-icon'),
+          s.randomStart,
+        ),
+      );
+
+      return [head, list, foot];
     }
 
-    function renderVibeFit(h, ui, data, str, handlers = {}) {
+    // ── practice card: head / media / onboarding / HUD / completion ──
+
+    // Card head (prototype L232–262): domain pill + exercise title + posture
+    // badge, speaker + close on the right. Shared by onboarding, HUD and
+    // the completion overlay.
+    function cardHeadDom(h, ex, record, s, handlers) {
+      return h(
+        'div',
+        { className: 'vibefit-card-head', key: 'card-head' },
+        h(
+          'div',
+          { className: 'vibefit-card-head-text' },
+          h('span', { className: 'vibefit-domain-tag' }, ex.domainName || ''),
+          h('h3', { className: 'vibefit-exercise-title', title: ex.zhName }, ex.zhName),
+          ex.postureTag ? h('span', { className: 'vibefit-posture-badge' }, ex.postureTag) : null,
+        ),
+        h('div', { className: 'vibefit-card-actions' }, muteButton(h, !!record.isMuted, s, handlers), closeButton(h, s, handlers)),
+      );
+    }
+
+    // Eye relief stage (prototype L313–324): gradient floor, two
+    // phase-shifted breathing halos, the eye disc and a prompt line. Also
+    // the degradation fallback when a GIF cannot load (design §7).
+    function eyeStageDom(h, text) {
+      return h(
+        'div',
+        { className: 'vibefit-eye-stage' },
+        h(
+          'div',
+          { className: 'vibefit-halo-wrap' },
+          h('div', { className: 'vibefit-halo vibefit-halo-a' }),
+          h('div', { className: 'vibefit-halo vibefit-halo-b' }),
+          h('span', { className: 'vibefit-eye-icon' }, icon(h, 'eye', 'vibefit-icon')),
+        ),
+        h('div', { className: 'vibefit-breathing-text' }, text),
+      );
+    }
+
+    // Media stage (prototype L286–343): 160px in onboarding → 256px in
+    // practice. GIF poses show a loading state until the <img> reports
+    // onLoad — the <img> is always mounted (hidden while pending) so the
+    // browser starts the fetch and can report; onError falls back to the
+    // eye stage. Eye poses always show the eye stage.
+    function mediaDom(h, ex, s, handlers, view, phase, extras) {
+      const gifStatus = view?.gifStatus || 'loading';
+      const isEye = !ex.gifId;
+      const stage = h('audio', { className: 'vibefit-audio', preload: 'auto', ref: handlers.onAttachAudio });
+      if (isEye) {
+        return h(
+          'div',
+          { className: 'vibefit-media', key: 'media', 'data-phase': phase, 'data-visual': 'eye' },
+          stage,
+          eyeStageDom(h, ex.eyePrompt || ex.zhName),
+          ...(extras || []),
+        );
+      }
+      const img = h('img', {
+        className: 'vibefit-gif',
+        key: `gif-${ex.gifId}`,
+        src: `${GIF_BASE}/${ex.gifId}.gif`,
+        alt: ex.zhName,
+        'data-pending': gifStatus === 'loading' ? 'true' : 'false',
+        onLoad: () => handlers.onGifLoad?.(ex.gifId),
+        onError: () => handlers.onGifError?.(ex.gifId),
+      });
+      if (gifStatus === 'error') {
+        return h(
+          'div',
+          { className: 'vibefit-media', key: 'media', 'data-phase': phase, 'data-visual': 'fallback' },
+          stage,
+          eyeStageDom(h, s.gifError),
+          ...(extras || []),
+        );
+      }
+      return h(
+        'div',
+        { className: 'vibefit-media', key: 'media', 'data-phase': phase, 'data-visual': gifStatus === 'ready' ? 'gif' : 'loading' },
+        stage,
+        gifStatus === 'ready'
+          ? null
+          : h(
+              'div',
+              { className: 'vibefit-media-loading', key: 'loading' },
+              h('span', { className: 'vibefit-spinner' }),
+              h('span', { className: 'vibefit-media-hint' }, s.gifLoading),
+            ),
+        img,
+        ...(extras || []),
+      );
+    }
+
+    // Quick-peek key points popover (prototype L327–333, togglePeekKeyPoints
+    // L1606): titles only, tags as the step index.
+    function peekDom(h, ex, s, handlers) {
+      const steps = Array.isArray(ex.steps) ? ex.steps : [];
+      return h(
+        'div',
+        { className: 'vibefit-peek', key: 'peek' },
+        h(
+          'div',
+          { className: 'vibefit-peek-head' },
+          h('span', { className: 'vibefit-peek-title' }, s.peekTitle),
+          h('button', { className: 'vibefit-peek-close', type: 'button', onClick: () => handlers.onTogglePeek?.() }, s.peekClose),
+        ),
+        h(
+          'div',
+          { className: 'vibefit-peek-list' },
+          ...steps.map((step, index) =>
+            h(
+              'div',
+              { className: 'vibefit-peek-step', key: index },
+              h('span', { className: 'vibefit-peek-tag' }, step?.tag ?? ''),
+              h('span', { className: 'vibefit-peek-item' }, step?.title ?? ''),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // Three segmented step bars (prototype L1984–2008): each fills across
+    // its own step window (0.5s floor per window), the active label darkens.
+    function stepFills(ex, tSec) {
+      const tl = ex?.timeline || {};
+      const step2At = Number(tl.step2At) || 0;
+      const step3At = Number(tl.step3At) || 0;
+      const onboardingSec = Number(tl.onboardingSec) || 0;
+      const t = Math.max(0, Number(tSec) || 0);
+      const pct = (ratio) => Math.min(100, Math.max(0, ratio * 100));
+      if (t < step2At) return [pct(t / Math.max(0.5, step2At)), 0, 0];
+      if (t < step3At) return [100, pct((t - step2At) / Math.max(0.5, step3At - step2At)), 0];
+      return [100, 100, pct((t - step3At) / Math.max(0.5, onboardingSec - step3At))];
+    }
+
+    const pctText = (value) => `${value.toFixed(1)}%`;
+
+    // Stage 1 panel (prototype L348–392): step bars, the active step card
+    // (tag + mute hint / headline / detail) and the skip row.
+    function onboardingDom(h, ex, tSec, record, s, handlers) {
+      const steps = Array.isArray(ex.steps) ? ex.steps : [];
+      const active = currentStepIndex(ex, tSec);
+      const fills = stepFills(ex, tSec);
+      const step = steps[active];
+      const remain = Math.max(1, Math.ceil(ex.timeline.onboardingSec - tSec));
+      const labels = Array.isArray(s.stepLabels) ? s.stepLabels : [];
+      return h(
+        'div',
+        { className: 'vibefit-onboarding', key: 'onboarding' },
+        h(
+          'div',
+          { className: 'vibefit-steps' },
+          ...fills.map((fill, index) =>
+            h(
+              'div',
+              { className: 'vibefit-step', 'data-active': index === active ? 'true' : 'false', key: index },
+              h('div', { className: 'vibefit-step-bar' }, h('div', { className: 'vibefit-step-fill', style: { width: pctText(fill) } })),
+              h('div', { className: 'vibefit-step-label' }, labels[index] ?? ''),
+            ),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'vibefit-step-card' },
+          h(
+            'div',
+            { className: 'vibefit-step-card-head' },
+            h('span', { className: 'vibefit-step-tag' }, step?.tag ?? ''),
+            h('span', { className: 'vibefit-step-mute-hint' }, record.isMuted ? s.muteHintMuted : s.muteHintUnmuted),
+          ),
+          h('div', { className: 'vibefit-step-title' }, step?.title ?? ''),
+          h('div', { className: 'vibefit-step-detail' }, step?.detail ?? ''),
+        ),
+        h(
+          'div',
+          { className: 'vibefit-onboarding-foot' },
+          h('span', { className: 'vibefit-skip-hint' }, `${remain}s ${s.countdownHint}`),
+          h('button', { className: 'vibefit-skip', type: 'button', onClick: () => handlers.onSkip?.() }, s.skip),
+        ),
+      );
+    }
+
+    // Stage 2 HUD (prototype L397–439): big countdown + phase pill + rep
+    // badge, the ? peek button, and the edge-to-edge hairline progress bar
+    // (practice window only: (t − onboarding) / (end − onboarding)).
+    function practiceHudDom(h, ex, tSec, s, handlers, view) {
+      const practiceT = Math.max(0, tSec - ex.timeline.onboardingSec);
+      const left = Math.max(0, Math.ceil(ex.timeline.practiceEndSec - tSec));
+      const { reps, repIndex } = repTiming(ex, practiceT);
+      const kind = phaseOf(ex, practiceT);
+      const practiceDur = Math.max(1, ex.timeline.practiceEndSec - ex.timeline.onboardingSec);
+      const progress = Math.min(100, (practiceT / practiceDur) * 100);
+      const peekOpen = !!view?.peekOpen;
+      return h(
+        'div',
+        { className: 'vibefit-practice', key: 'practice' },
+        h(
+          'div',
+          { className: 'vibefit-practice-row' },
+          h(
+            'div',
+            { className: 'vibefit-practice-left' },
+            h(
+              'div',
+              { className: 'vibefit-countdown-group' },
+              h('span', { className: 'vibefit-countdown' }, String(left).padStart(2, '0')),
+              h('span', { className: 'vibefit-countdown-unit' }, 's'),
+            ),
+            h(
+              'div',
+              { className: 'vibefit-phase-group' },
+              h('span', { className: 'vibefit-phase-label', 'data-kind': kind }, practicePhaseLabel(ex, practiceT)),
+              h('span', { className: 'vibefit-rep-badge' }, reps > 1 ? `第 ${repIndex + 1} / ${reps} 组` : s.immersing),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'vibefit-practice-actions' },
+            h(
+              'button',
+              {
+                className: 'vibefit-help',
+                type: 'button',
+                title: s.helpHint,
+                'data-open': peekOpen ? 'true' : 'false',
+                onClick: () => handlers.onTogglePeek?.(),
+              },
+              '?',
+            ),
+          ),
+        ),
+        h('div', { className: 'vibefit-progress' }, h('div', { className: 'vibefit-progress-fill', style: { width: pctText(progress) } })),
+      );
+    }
+
+    // Completion overlay (prototype L336–342 + markCurrentDomainCompleted
+    // L1676–1680): covers the media area, never the whole card.
+    function celebratingDom(h, domainName, doneCount, total, s) {
+      const sub =
+        total > 0 && doneCount >= total
+          ? `今日 ${doneCount}/${total} 全部达成 · ${s.celebrateAllDone}`
+          : `今日保养进度 ${doneCount} / ${total} · ${s.celebrateClosing}`;
+      return h(
+        'div',
+        { className: 'vibefit-celebrating', key: 'celebrating' },
+        h('div', { className: 'vibefit-celebrate-icon' }, icon(h, 'check', 'vibefit-icon')),
+        h('div', { className: 'vibefit-celebrate-text' }, `「${domainName}」今日放松已完成`),
+        h('div', { className: 'vibefit-celebrate-sub' }, sub),
+      );
+    }
+
+    function renderVibeFit(h, ui, data, str, handlers = {}, view = {}) {
       const s = { ...DEFAULT_STRINGS, ...(str || {}) };
       const viewMode = ui?.viewMode || 'pill';
       const record = ui?.record || {};
@@ -1145,117 +1808,44 @@ window.__ModuleLoader__.load({
 
       let body;
       if (viewMode === 'hub') {
-        body = [
-          h('div', { className: 'vibefit-hub-title', key: 'hub-title' }, s.hubTitle),
-          ...domains.map((domain) =>
-            h(
-              'div',
-              { className: 'vibefit-domain', key: domain.id },
-              h(
-                'div',
-                { className: 'vibefit-domain-head' },
-                h('span', { className: 'vibefit-domain-name' }, domain.name),
-                completed.includes(domain.id)
-                  ? h('span', { className: 'vibefit-domain-done' }, s.domainDone)
-                  : null,
-              ),
-              ...domain.moves.map((moveId) => {
-                const ex = exercises[moveId];
-                if (!ex) return null;
-                return h(
-                  'button',
-                  {
-                    className: 'vibefit-move',
-                    'data-vibefit-move': moveId,
-                    key: moveId,
-                    onClick: () => handlers.onStart?.(moveId),
-                  },
-                  ex.zhName,
-                );
-              }),
-            ),
-          ),
-          h(
-            'button',
-            { className: 'vibefit-close', key: 'hub-close', onClick: () => handlers.onClose?.() },
-            s.close,
-          ),
-        ];
+        body = hubDom(h, record, data, doneCount, total, s, handlers);
       } else if (viewMode === 'practice') {
         const session = ui?.session;
         const ex = session ? exercises[session.id] : undefined;
         if (ex) {
           const tSec = (Number(session.elapsedMs) || 0) / 1000;
-          if (tSec < ex.timeline.onboardingSec) {
-            const step = ex.steps?.[currentStepIndex(ex, tSec)];
-            const remain = Math.ceil(ex.timeline.onboardingSec - tSec);
-            body = [
-              h(
-                'div',
-                { className: 'vibefit-onboarding', key: 'onboarding' },
-                h('div', { className: 'vibefit-step-tag' }, step?.tag ?? ''),
-                h('div', { className: 'vibefit-step-title' }, step?.title ?? ''),
-                h('div', { className: 'vibefit-step-detail' }, step?.detail ?? ''),
-                h(
-                  'button',
-                  { className: 'vibefit-skip', onClick: () => handlers.onSkip?.() },
-                  s.skip,
-                ),
-                h('div', { className: 'vibefit-skip-hint' }, `${remain}s ${s.countdownHint}`),
-              ),
-              mediaDom(h, ex, handlers),
-            ];
-          } else {
-            const practiceT = Math.max(0, tSec - ex.timeline.onboardingSec);
-            body = [
-              h(
-                'div',
-                { className: 'vibefit-practice', key: 'practice' },
-                h('div', { className: 'vibefit-countdown' }, formatCountdown(ex, tSec)),
-                h('div', { className: 'vibefit-immersing' }, s.immersing),
-                h('div', { className: 'vibefit-phase-label' }, practicePhaseLabel(ex, practiceT)),
-                h('button', { className: 'vibefit-help', title: s.helpHint, onClick: () => {} }, '?'),
-                h(
-                  'button',
-                  {
-                    className: 'vibefit-mute',
-                    'data-muted': record.isMuted ? 'true' : 'false',
-                    title: record.isMuted ? s.muteOff : s.muteOn,
-                    onClick: () => handlers.onToggleMute?.(),
-                  },
-                  '🔊',
-                ),
-                h('button', { className: 'vibefit-close', onClick: () => handlers.onClose?.() }, '×'),
-              ),
-              mediaDom(h, ex, handlers),
-            ];
-          }
+          const onboarding = tSec < ex.timeline.onboardingSec;
+          const peekOpen = !onboarding && !!view?.peekOpen;
+          body = [
+            cardHeadDom(h, ex, record, s, handlers),
+            onboarding
+              ? mediaDom(h, ex, s, handlers, view, 'onboarding')
+              : mediaDom(h, ex, s, handlers, view, 'practice', peekOpen ? [peekDom(h, ex, s, handlers)] : []),
+            onboarding ? onboardingDom(h, ex, tSec, record, s, handlers) : practiceHudDom(h, ex, tSec, s, handlers, view),
+          ];
         }
       } else if (viewMode === 'celebrating') {
         const session = ui?.session;
         const ex = session ? exercises[session.id] : undefined;
-        const domainName =
-          ex?.domainName || domains.find((d) => d.id === ex?.domainId)?.name || ex?.domainId || '';
-        body = h(
-          'div',
-          { className: 'vibefit-celebrating' },
-          h('div', { className: 'vibefit-celebrate-text' }, `✓「${domainName}」放松已完成`),
-        );
+        if (ex) {
+          const domainName = ex.domainName || domains.find((d) => d.id === ex.domainId)?.name || ex.domainId || '';
+          const finished = { ...ex, domainName };
+          const tSec = (Number(session.elapsedMs) || 0) / 1000;
+          body = [
+            cardHeadDom(h, finished, record, s, handlers),
+            mediaDom(h, ex, s, handlers, view, 'practice', [celebratingDom(h, domainName, doneCount, total, s)]),
+            practiceHudDom(h, ex, tSec, s, handlers, { peekOpen: false }),
+          ];
+        }
       } else {
         // pill (default)
-        const title = total > 0 && doneCount >= total ? s.pillDone : s.pillIdle;
-        body = h(
-          'button',
-          { className: 'vibefit-pill', 'data-vibefit-pill': 'true', onClick: () => handlers.onPillClick?.() },
-          h('span', { className: 'vibefit-pill-title' }, title),
-          h('span', { className: 'vibefit-pill-badge' }, `${doneCount}/${total}`),
-        );
+        body = pillDom(h, doneCount, total, s, handlers);
       }
 
       return h(
         'div',
         { className: 'vibefit-overlay', 'data-vibefit-overlay': 'true', 'data-view': viewMode },
-        body,
+        ...(Array.isArray(body) ? body : [body]),
       );
     }
 
@@ -1309,6 +1899,19 @@ window.__ModuleLoader__.load({
         const React = require('react');
         const state = React.useSyncExternalStore(store.subscribe, store.getSnapshot);
 
+        // Component-local UI state — pure presentation, never in the
+        // reducer: the peek popover and the <img> load status. Both are
+        // keyed to the exercise they belong to, so a session change resets
+        // them on the next render without an effect.
+        const sessionId = state?.session?.id ?? null;
+        const gifId = sessionId ? state?.data?.exercises?.[sessionId]?.gifId ?? null : null;
+        const [peek, setPeek] = React.useState({ id: null, open: false });
+        const [gif, setGif] = React.useState({ id: null, status: 'loading' });
+        const view = {
+          peekOpen: peek.id === sessionId && peek.open,
+          gifStatus: gif.id === gifId ? gif.status : 'loading',
+        };
+
         // Unmount only: release the audio element.
         React.useEffect(
           () => () => {
@@ -1335,12 +1938,25 @@ window.__ModuleLoader__.load({
           onStart: (id) => store.dispatch({ type: 'start', id }),
           onSkip: () => store.dispatch({ type: 'skip' }),
           onToggleMute: () => store.dispatch({ type: 'toggle-mute' }),
+          // Random pick among UNFINISHED domains only (prototype
+          // triggerRandomUnfinishedNow → pickRandomExerciseFromPool(true));
+          // nothing left → no-op, the hub button is disabled anyway.
+          onRandomStart: () => {
+            const id = pickUnfinished(state, state.data, Math.random);
+            if (id) store.dispatch({ type: 'start', id });
+          },
+          onTogglePeek: () => setPeek((current) => ({ id: sessionId, open: !(current.id === sessionId && current.open) })),
+          onGifLoad: (id) => setGif({ id, status: 'ready' }),
+          onGifError: (id) => setGif({ id, status: 'error' }),
           onAttachAudio: (el) => {
             audioEl = el;
+            // A detached element loses its src: force a reload on the next
+            // mount even if the same exercise restarts.
+            if (!el) prevSrc = '';
           },
         };
 
-        return renderVibeFit(React.createElement, state, state.data, strings, handlers);
+        return renderVibeFit(React.createElement, state, state.data, strings, handlers, view);
       };
     }
 

@@ -9,16 +9,30 @@
     "pillDone": "今日已放松"
   },
   "hub": {
-    "hubTitle": "选择一个动作开始放松",
-    "domainDone": "✓ 已完成",
+    "hubTitle": "五大久坐痛点放松",
+    "hubSubtitle": "点选任意痛点立即跟练 · 完整做完才计入今日达成",
+    "hubSubtitleDone": "今日目标已全部达成 · 仍可点击任意部位自由加练",
+    "hubNote": "本地存储 · DSH_HOME/vibefit/",
+    "randomStart": "随机抽一节跟练",
+    "domainDone": "✓ 今日已完成",
+    "domainTodo": "待放松",
     "close": "关闭"
   },
   "practice": {
-    "countdownHint": "后进入纯净跟练",
-    "skip": "跳过要点 →",
-    "immersing": "纯净跟练",
+    "stepLabels": ["1. 准备姿态", "2. 发力感受", "3. 避坑红线"],
+    "countdownHint": "后收起提示进入纯净跟练",
+    "skip": "跳过要点，直接开始 →",
+    "muteHintMuted": "默认静音 · 点右上角喇叭听女声讲解",
+    "muteHintUnmuted": "真人女声同步讲解中",
+    "gifLoading": "正在加载连续动作示范...",
+    "gifError": "外网动作库连接受限，请跟随语音与要点完成本节放松",
+    "peekTitle": "动作要点速览",
+    "peekClose": "收起",
+    "helpHint": "查看动作要点",
+    "immersing": "沉浸放松中",
     "muteOn": "静音",
     "muteOff": "取消静音",
-    "helpHint": "速览要点"
+    "celebrateClosing": "即将自动关闭",
+    "celebrateAllDone": "当天后续不再自动弹窗"
   }
 }

@@ -85,8 +85,12 @@ function loadWiredClient(extras) {
   // shim (snapshot-read + no-op effect) lets the component call
   // useSyncExternalStore/useEffect without a real React renderer.
   const fakeReact = {
-    createElement(type, props) {
-      return { type, props: props === undefined ? {} : { ...props } };
+    // Faithful to React: children land in props.children (single child
+    // unwrapped, several as an array) so tests can walk the element tree.
+    createElement(type, props, ...children) {
+      const merged = { ...(props === undefined ? {} : props) };
+      if (children.length) merged.children = children.length === 1 ? children[0] : children;
+      return { type, props: merged };
     },
     useSyncExternalStore(_subscribe, getSnapshot) {
       return getSnapshot();
@@ -785,6 +789,63 @@ test('apply-registers-overlay-when-uiSession-missing', async () => {
   assert.equal(env.doc.listeners('keydown').length, 0, 'no input listeners without uiSession');
   await settle();
   assert.equal(env.router.calls.length, 2, 'boot hydration still runs without uiSession');
+});
+
+// Element finder for the wiring harness's fake createElement trees.
+function findByClass(node, name, out = []) {
+  if (node === null || node === undefined) return out;
+  if (Array.isArray(node)) {
+    for (const child of node) findByClass(child, name, out);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  const cls = node.props && node.props.className;
+  if (typeof cls === 'string' && cls.split(/\s+/).includes(name)) out.push(node);
+  findByClass(node.props && node.props.children, name, out);
+  return out;
+}
+
+test('overlay-random-start-dispatches-an-unfinished-move', async () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  env.client.apply(ctx);
+  await settle(); // library hydrated
+  const component = ctx.slots.registrations[0].component;
+
+  let tree = component();
+  assert.equal(tree.props['data-view'], 'pill');
+  findByClass(tree, 'vibefit-pill')[0].props.onClick();
+  tree = component();
+  assert.equal(tree.props['data-view'], 'hub');
+  assert.equal(findByClass(tree, 'vibefit-random')[0].props.disabled, false, 'something is left to pick');
+
+  findByClass(tree, 'vibefit-random')[0].props.onClick();
+  tree = component();
+  assert.equal(tree.props['data-view'], 'practice', 'the random pick started a session through the store');
+  assert.equal(
+    findByClass(tree, 'vibefit-gif')[0].props.src,
+    'vibefit-assets/gif/waist_a.gif',
+    "the unfinished domain's only move was picked",
+  );
+});
+
+test('overlay-random-start-is-a-no-op-when-everything-is-done', async () => {
+  const env = freshClient({
+    onStateGet: () => okJson({ version: 1, dayKey: DAY_KEY, completedDomains: ['waist'], isMuted: true }),
+  });
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  env.client.apply(ctx);
+  await settle();
+  const component = ctx.slots.registrations[0].component;
+
+  let tree = component();
+  findByClass(tree, 'vibefit-pill')[0].props.onClick();
+  tree = component();
+  assert.equal(tree.props['data-view'], 'hub');
+  assert.equal(findByClass(tree, 'vibefit-random')[0].props.disabled, true, 'disabled with nothing left to pick');
+  findByClass(tree, 'vibefit-random')[0].props.onClick(); // defensive: handler no-ops too
+  tree = component();
+  assert.equal(tree.props['data-view'], 'hub', 'still in the hub');
 });
 
 test('dispatcher-subscribe-calls-once-and-unsubscribes', () => {
