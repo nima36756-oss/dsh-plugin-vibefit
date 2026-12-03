@@ -563,7 +563,8 @@ window.__ModuleLoader__.load({
     /**
      * planAudioCommands(prev, next, opts) → cmd[]
      *   prev: {src, muted, paused, currentTime}  — the element now
-     *   next: {src, elapsedMs, isMuted, playing} — the surface we want
+     *   next: {src, elapsedMs, isMuted, playing, freeRunning} — the surface
+     *     we want (freeRunning: let the element run to its end, never seek)
      *   opts: {driftSec} (default 0.22)
      *   cmd ∈ 'load' | 'play' | 'pause' | {seek:mSec} | {setMuted:bool} | {setLoop:false}
      */
@@ -609,17 +610,21 @@ window.__ModuleLoader__.load({
         return cmds;
       }
 
-      // (e) unmuted: reconcile position, then play/pause.
+      // (e) unmuted: reconcile position, then play/pause. A free-running
+      // tail (the completion chime, elapsedMs frozen) is never
+      // re-positioned — it plays to its natural end.
       const drift = Math.abs(currentTime - elapsedSec);
       const becameUnmuted = pMuted && !nMuted;
-      if (becameUnmuted && drift > driftSec) {
+      const positioned = !next.freeRunning;
+      if (positioned && becameUnmuted && drift > driftSec) {
         cmds.push({ seek: elapsedMs });
         cmds.push('play');
         return cmds;
       }
-      if (drift > driftSec) cmds.push({ seek: elapsedMs });
+      const offTrack = positioned && drift > driftSec;
+      if (offTrack) cmds.push({ seek: elapsedMs });
       if (next.playing) {
-        if (prev.paused || drift > driftSec) cmds.push('play');
+        if (prev.paused || offTrack) cmds.push('play');
       } else {
         cmds.push('pause');
       }
@@ -1860,12 +1865,20 @@ window.__ModuleLoader__.load({
     function audioTarget(state) {
       const session = state?.session;
       const ex = session && state?.data ? state.data.exercises?.[session.id] : null;
-      const active = state?.viewMode === 'practice' && !!session && !!ex;
+      const view = state?.viewMode;
+      // The track keeps running through the 850ms completion overlay so the
+      // ~4s outro chime after practiceEndSec finishes (prototype
+      // markCurrentDomainCompleted lets the outro play). It is released only
+      // when the card closes — pill/hub drop the session, src becomes '' and
+      // the planner pauses. During celebrating `elapsedMs` is frozen at the
+      // crossing tick, so the tail is `freeRunning`: never re-positioned.
+      const active = !!session && !!ex && (view === 'practice' || view === 'celebrating');
       return {
         src: active ? `${AUDIO_BASE}/${session.id}.mp3` : '',
         elapsedMs: active ? Number(session.elapsedMs) || 0 : 0,
         isMuted: !!state?.record?.isMuted,
         playing: active && !state?.pending,
+        freeRunning: active && view === 'celebrating',
       };
     }
 
@@ -1894,6 +1907,18 @@ window.__ModuleLoader__.load({
       // mirror never drifts from reality (Task 10 polishes this live path).
       let prevSrc = '';
       let audioEl = null;
+      // Stable across renders ON PURPOSE: React 18 detaches a ref callback
+      // whose identity changed (old ref called with null) before attaching
+      // the new one. An inline `handlers.onAttachAudio` therefore fired
+      // `onAttachAudio(null)` on every 250ms tick, which reset prevSrc and
+      // made the audio effect reload + restart the track 4× a second.
+      const onAttachAudio = (el) => {
+        if (!el && audioEl) audioEl.pause(); // genuine unmount: a detached element is stopped explicitly
+        audioEl = el;
+        // A detached element loses its src: force a reload on the next
+        // mount even if the same exercise restarts.
+        if (!el) prevSrc = '';
+      };
 
       return function OverlayComponent() {
         const React = require('react');
@@ -1948,12 +1973,7 @@ window.__ModuleLoader__.load({
           onTogglePeek: () => setPeek((current) => ({ id: sessionId, open: !(current.id === sessionId && current.open) })),
           onGifLoad: (id) => setGif({ id, status: 'ready' }),
           onGifError: (id) => setGif({ id, status: 'error' }),
-          onAttachAudio: (el) => {
-            audioEl = el;
-            // A detached element loses its src: force a reload on the next
-            // mount even if the same exercise restarts.
-            if (!el) prevSrc = '';
-          },
+          onAttachAudio,
         };
 
         return renderVibeFit(React.createElement, state, state.data, strings, handlers, view);
@@ -1992,6 +2012,7 @@ window.__ModuleLoader__.load({
         wireSession,
         boot,
         planAudioCommands,
+        audioTarget,
         GifFramePlanner,
         renderVibeFit,
         STYLE_ID,

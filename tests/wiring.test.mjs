@@ -63,7 +63,7 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 // ── sandbox loader ──
 
-function loadWiredClient(extras) {
+function loadWiredClient(extras, reactOverride) {
   const code = readFileSync(CLIENT_PATH, 'utf8');
   let factory = null;
   const sandbox = {
@@ -84,7 +84,7 @@ function loadWiredClient(extras) {
   // faking createElement keeps the slot test element-level, while the hooks
   // shim (snapshot-read + no-op effect) lets the component call
   // useSyncExternalStore/useEffect without a real React renderer.
-  const fakeReact = {
+  const fakeReact = reactOverride ?? {
     // Faithful to React: children land in props.children (single child
     // unwrapped, several as an array) so tests can walk the element tree.
     createElement(type, props, ...children) {
@@ -341,7 +341,7 @@ function makeCtx({ sessionStatus, withSlots = true } = {}) {
 }
 
 // One fresh sandbox per test so no fake leaks across cases.
-function freshClient(routerOptions = {}) {
+function freshClient(routerOptions = {}, reactOverride) {
   const { state: clockState, FakeDate, set: setClock } = makeClock(START_MS);
   const timers = makeTimers();
   const doc = makeDocument();
@@ -354,7 +354,7 @@ function freshClient(routerOptions = {}) {
     clearTimeout: timers.clearTimeout,
     fetch: router.fetch,
     document: doc,
-  });
+  }, reactOverride);
   return { client, seal: client.__test, clockState, setClock, timers, doc, router };
 }
 
@@ -804,6 +804,138 @@ function findByClass(node, name, out = []) {
   findByClass(node.props && node.props.children, name, out);
   return out;
 }
+
+// Element finder by tag name for the wiring harness's fake trees.
+function findByType(node, type, out = []) {
+  if (node === null || node === undefined) return out;
+  if (Array.isArray(node)) {
+    for (const child of node) findByType(child, type, out);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  if (node.type === type) out.push(node);
+  findByType(node.props && node.props.children, type, out);
+  return out;
+}
+
+// React-18-faithful commit harness: hooks keep per-component slots, passive
+// effects run after the commit, and a ref whose identity changed between
+// renders is detached with `null` before the new one is attached
+// (react-dom 18.3 markRef → safelyDetachRef).
+function makeCommittingReact() {
+  const slots = [];
+  const effects = [];
+  let cursor = 0;
+  const React = {
+    createElement(type, props, ...children) {
+      const merged = { ...(props === undefined ? {} : props) };
+      if (children.length) merged.children = children.length === 1 ? children[0] : children;
+      return { type, props: merged };
+    },
+    useSyncExternalStore(_subscribe, getSnapshot) {
+      return getSnapshot();
+    },
+    useEffect(fn) {
+      effects.push(fn);
+    },
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial;
+      return [
+        slots[index],
+        (value) => {
+          slots[index] = typeof value === 'function' ? value(slots[index]) : value;
+        },
+      ];
+    },
+  };
+  return {
+    React,
+    beginRender() {
+      cursor = 0;
+      effects.length = 0;
+    },
+    commit() {
+      for (const fn of effects) fn();
+    },
+  };
+}
+
+test('audio-ref-detach-between-renders-does-not-reload', async () => {
+  const commitReact = makeCommittingReact();
+  const env = freshClient(
+    { onStateGet: () => okJson({ version: 1, dayKey: DAY_KEY, completedDomains: [], isMuted: true }) },
+    commitReact.React,
+  );
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  env.client.apply(ctx);
+  await settle();
+  const component = ctx.slots.registrations[0].component;
+
+  // Real-ish <audio>: load() resets to paused, play/pause flip the flag.
+  const audio = {
+    src: '',
+    muted: false,
+    loop: true,
+    paused: true,
+    currentTime: 0,
+    loads: 0,
+    plays: 0,
+    detaches: 0,
+    load() {
+      this.loads += 1;
+      this.paused = true;
+      this.currentTime = 0;
+    },
+    play() {
+      this.plays += 1;
+      this.paused = false;
+      return Promise.resolve();
+    },
+    pause() {
+      this.paused = true;
+    },
+  };
+  let committedRef = null;
+  // One commit: render → refs reconcile (detach-before-attach on identity
+  // change) → passive effects, exactly React 18's order.
+  const render = () => {
+    commitReact.beginRender();
+    const tree = component();
+    const ref = findByType(tree, 'audio')[0]?.props.ref ?? null;
+    if (committedRef && committedRef !== ref) {
+      audio.detaches += 1;
+      committedRef(null);
+    }
+    if (ref && ref !== committedRef) ref(audio);
+    committedRef = ref;
+    commitReact.commit();
+    return tree;
+  };
+
+  let tree = render();
+  assert.equal(tree.props['data-view'], 'pill');
+  findByClass(tree, 'vibefit-pill')[0].props.onClick();
+  tree = render();
+  findByClass(tree, 'vibefit-move')[0].props.onClick();
+  tree = render();
+  assert.equal(tree.props['data-view'], 'practice');
+  assert.equal(audio.loads, 1, 'exactly one load when the track mounts');
+  assert.equal(audio.plays, 1, 'started once (muted playback, M33)');
+  assert.equal(audio.detaches, 0);
+
+  // 6 ticks × 250ms: every store notify re-renders; a playing element advances.
+  for (let i = 0; i < 6; i++) {
+    env.setClock(env.clockState.now + 250);
+    if (!audio.paused) audio.currentTime += 0.25;
+    env.timers.liveIntervals()[0].fn();
+    render();
+  }
+  assert.equal(audio.loads, 1, 'ticks never reload the track');
+  assert.equal(audio.detaches, 0, 'ref callback identity is stable across renders, so React never detaches');
+  assert.ok(audio.plays <= 2, `at most the initial start (+ one unmute); got ${audio.plays}`);
+  assert.equal(audio.paused, false, 'the track is still running');
+});
 
 test('overlay-random-start-dispatches-an-unfinished-move', async () => {
   const env = freshClient();

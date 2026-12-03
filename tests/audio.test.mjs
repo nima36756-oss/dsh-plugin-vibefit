@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadClient } from './helpers/load-client.mjs';
 
-const { planAudioCommands } = loadClient();
+const { planAudioCommands, audioTarget } = loadClient();
 
 const SRC = 'vibefit-assets/audio/waist_1.mp3';
 
@@ -143,4 +143,43 @@ test('audio-plays-while-muted-on-load', () => {
     { src: SRC, elapsedMs: 0, isMuted: true, playing: true },
   );
   assert.deepEqual(plain(firstMute), [{ setMuted: true }, 'load', { setLoop: false }, 'play']);
+});
+
+test('audio-continues-through-celebrating-then-releases-on-pill', () => {
+  // The mp3 carries ~4s of outro chime after practiceEndSec: the track must
+  // keep running through the 850ms completion overlay (prototype
+  // markCurrentDomainCompleted lets the outro finish) and is released only
+  // when the card closes back to the pill/hub (session → null, src → '').
+  assert.equal(typeof audioTarget, 'function', 'audioTarget is exposed on __test');
+  const ex = { id: 'waist_1', timeline: { onboardingSec: 19, practiceEndSec: 50, totalSec: 54 } };
+  const state = (viewMode, { isMuted = false, session = { id: 'waist_1', elapsedMs: 50_200 } } = {}) => ({
+    viewMode,
+    record: { isMuted },
+    data: { exercises: { waist_1: ex } },
+    session,
+  });
+  const playing = { src: SRC, muted: false, paused: false, currentTime: 50.2 };
+
+  const during = planAudioCommands(playing, audioTarget(state('celebrating')));
+  assert.deepEqual(ops(during), [], 'no pause / load / seek while the outro chime plays');
+
+  // elapsedMs is frozen at the crossing tick while the element runs on:
+  // still no re-positioning (a seek-back here would loop the last 250ms).
+  const later = planAudioCommands({ ...playing, currentTime: 51.4 }, audioTarget(state('celebrating')));
+  assert.deepEqual(ops(later), [], 'no seek-back against the frozen elapsedMs');
+  // a stalled element is restarted, never reloaded
+  const stalled = planAudioCommands({ ...playing, paused: true, currentTime: 50.9 }, audioTarget(state('celebrating')));
+  assert.deepEqual(plain(stalled), ['play']);
+  // muted tail: the element keeps running inaudibly, nothing emitted
+  const mutedTail = planAudioCommands({ ...playing, muted: true }, audioTarget(state('celebrating', { isMuted: true })));
+  assert.deepEqual(ops(mutedTail), []);
+
+  // back to the pill (auto-close) or hub (user closed): session released → pause
+  const toPill = planAudioCommands({ ...playing, currentTime: 52 }, audioTarget(state('pill', { session: null })));
+  assert.deepEqual(plain(toPill), ['pause']);
+  const toHub = planAudioCommands({ ...playing, currentTime: 52 }, audioTarget(state('hub', { session: null })));
+  assert.deepEqual(plain(toHub), ['pause']);
+  // and from a muted tail: a genuine release pauses even while muted
+  const mutedRelease = planAudioCommands({ ...playing, muted: true }, audioTarget(state('pill', { isMuted: true, session: null })));
+  assert.deepEqual(plain(mutedRelease), ['pause']);
 });
