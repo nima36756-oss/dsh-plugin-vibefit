@@ -82,8 +82,13 @@ function ui(viewMode, { completedDomains = [], isMuted = false, session = null }
   return { viewMode, record: { completedDomains, isMuted }, session };
 }
 
-function render(state, data) {
-  return renderToStaticMarkup(renderVibeFit(h, state, data, undefined, {}));
+function render(state, data, view) {
+  return renderToStaticMarkup(renderVibeFit(h, state, data, undefined, {}, view));
+}
+
+// Raw vdom tree for structural assertions (no HTML serialization).
+function vdom(state, data, handlers = {}, view = {}) {
+  return renderVibeFit(h, state, data, undefined, handlers, view);
 }
 
 // ── tests ──
@@ -128,4 +133,274 @@ test('eye-exercise-shows-eye-prompt', () => {
   const data = buildData();
   const markup = render(ui('practice', { session: { id: 'eye_1', elapsedMs: 19 * 1000 } }), data);
   assert.ok(markup.includes('远眺闭眼'), 'eye mode phase label');
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// Stylesheet: the overlay's CSS ships inside client.js as `STYLE_TEXT` and
+// `apply` injects it through `injectStyles`. These tests are the regression
+// net for the "overlay renders with browser default styles" defect: every
+// class the vdom can emit must have a selector, no rule may leak into host
+// globals, the overlay must be pinned bottom-right with pointer events
+// restored, and the prototype's visual spec must be ported verbatim.
+// ═════════════════════════════════════════════════════════════════════════
+
+const { STYLE_TEXT, injectStyles } = loadClient();
+
+// Walk a React element tree and collect every className token.
+function collectClassNames(node, out = new Set()) {
+  if (node === null || node === undefined) return out;
+  if (Array.isArray(node)) {
+    for (const child of node) collectClassNames(child, out);
+    return out;
+  }
+  if (typeof node !== 'object') return out; // text / number
+  const props = node.props;
+  if (props && typeof props === 'object') {
+    if (typeof props.className === 'string') {
+      for (const token of props.className.split(/\s+/)) if (token) out.add(token);
+    }
+    collectClassNames(props.children, out);
+  }
+  return out;
+}
+
+// Every element in the tree whose className list contains `name`.
+function nodesWithClass(node, name, out = []) {
+  if (node === null || node === undefined) return out;
+  if (Array.isArray(node)) {
+    for (const child of node) nodesWithClass(child, name, out);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  const cls = node.props?.className;
+  if (typeof cls === 'string' && cls.split(/\s+/).includes(name)) out.push(node);
+  nodesWithClass(node.props?.children, name, out);
+  return out;
+}
+
+const textOf = (node) => {
+  if (node === null || node === undefined) return '';
+  if (Array.isArray(node)) return node.map(textOf).join('');
+  if (typeof node !== 'object') return String(node);
+  return textOf(node.props?.children);
+};
+
+// Top-level rules of a stylesheet as [{prelude, body, kind}]: @keyframes
+// blocks are collapsed into one entry, @media/@supports groups are flattened
+// so their inner rules are checked like any other.
+function parseRules(rawCss) {
+  const css = rawCss.replace(/\/\*[\s\S]*?\*\//g, ''); // comments are not selectors
+  const rules = [];
+  let i = 0;
+  function parseBlock() {
+    while (i < css.length) {
+      let prelude = '';
+      while (i < css.length && css[i] !== '{' && css[i] !== '}') prelude += css[i++];
+      if (i >= css.length) return;
+      if (css[i] === '}') {
+        i++; // closes the enclosing group
+        return;
+      }
+      i++; // consume '{'
+      const clean = prelude.trim();
+      if (clean.startsWith('@keyframes')) {
+        let depth = 1;
+        while (i < css.length && depth > 0) {
+          if (css[i] === '{') depth++;
+          else if (css[i] === '}') depth--;
+          i++;
+        }
+        rules.push({ prelude: clean, body: '', kind: 'keyframes' });
+      } else if (clean.startsWith('@media') || clean.startsWith('@supports')) {
+        parseBlock();
+      } else {
+        let body = '';
+        while (i < css.length && css[i] !== '}') body += css[i++];
+        i++; // consume '}'
+        rules.push({ prelude: clean, body: body.trim(), kind: 'rule' });
+      }
+    }
+  }
+  parseBlock();
+  return rules;
+}
+
+const selectorRules = (css) => parseRules(css).filter((rule) => rule.kind === 'rule');
+
+test('style-text-covers-every-rendered-class', () => {
+  assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
+  const data = buildData();
+  const session = (id, elapsedMs) => ({ id, elapsedMs });
+  const all = ['waist', 'shoulder', 'finger', 'leg', 'eye'];
+  const trees = [
+    vdom(ui('pill'), data),
+    vdom(ui('pill', { completedDomains: all }), data),
+    vdom(ui('hub'), data),
+    vdom(ui('hub', { completedDomains: ['waist', 'shoulder'] }), data),
+    vdom(ui('hub', { completedDomains: all, isMuted: false }), data),
+    vdom(ui('practice', { session: session('waist_1', 0) }), data),
+    vdom(ui('practice', { session: session('waist_1', 10_500) }), data),
+    vdom(ui('practice', { session: session('waist_1', 20_000) }), data),
+    vdom(ui('practice', { session: session('waist_1', 20_000) }), data, {}, { peekOpen: true }),
+    vdom(ui('practice', { session: session('waist_1', 20_000) }), data, {}, { gifStatus: 'loading' }),
+    vdom(ui('practice', { session: session('waist_1', 20_000) }), data, {}, { gifStatus: 'error' }),
+    vdom(ui('practice', { session: session('waist_1', 46_000) }), data),
+    vdom(ui('practice', { session: session('finger_2', 30_000) }), data),
+    vdom(ui('practice', { session: session('eye_1', 30_000) }), data),
+    vdom(ui('practice', { session: session('eye_1', 30_000), isMuted: false }), data),
+    vdom(ui('celebrating', { session: session('waist_1', 50_000), completedDomains: ['waist'] }), data),
+    vdom(ui('celebrating', { session: session('waist_1', 50_000), completedDomains: all }), data),
+    vdom(ui('practice', { session: session('missing', 1000) }), data),
+  ];
+  const classes = new Set();
+  for (const tree of trees) collectClassNames(tree, classes);
+  assert.ok(classes.size >= 25, `the sweep renders every view (${classes.size} distinct classes)`);
+  const missing = [];
+  for (const token of classes) {
+    if (!token.startsWith('vibefit-')) continue;
+    // Whole-token match: `.vibefit-pill` must not be satisfied by `.vibefit-pill-badge`.
+    const selector = new RegExp('\\.' + token + '(?![\\w-])');
+    if (!selector.test(STYLE_TEXT)) missing.push(token);
+  }
+  assert.deepEqual(missing, [], 'every vibefit-* class has a selector in STYLE_TEXT');
+});
+
+test('style-text-has-no-host-global-selectors', () => {
+  assert.equal(typeof STYLE_TEXT, 'string');
+  const rules = selectorRules(STYLE_TEXT);
+  assert.ok(rules.length >= 20, `stylesheet has real rules (${rules.length})`);
+  const offenders = [];
+  for (const rule of rules) {
+    for (const selector of rule.prelude.split(',')) {
+      const s = selector.trim();
+      // Every selector (also inside @media groups) is scoped to the plugin root
+      // prefix; nothing targets body/html/:root/*, host ids, or `.dsw-` classes.
+      if (!s.includes('.vibefit-') || /(^|[\s>+~])#/.test(s) || /\.dsw-/.test(s)) offenders.push(s);
+    }
+  }
+  assert.deepEqual(offenders, [], 'every selector is scoped under a .vibefit- class');
+});
+
+test('style-text-pins-overlay-to-bottom-right', () => {
+  assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
+  const rule = selectorRules(STYLE_TEXT).find((r) => r.prelude === '.vibefit-overlay');
+  assert.ok(rule, 'a bare .vibefit-overlay rule exists');
+  assert.match(rule.body, /position:\s*fixed/, 'fixed to the viewport (the overlay layer has no transform)');
+  assert.match(rule.body, /right:\s*24px/);
+  assert.match(rule.body, /bottom:\s*80px/);
+  // And no view variant may re-position the root (a `position: relative` on
+  // `[data-view="hub"]` once dropped the card to the layer's top-left).
+  const rootOnly = /^\.vibefit-overlay(\[[^\]]*\])*$/;
+  for (const r of selectorRules(STYLE_TEXT)) {
+    if (!r.prelude.split(',').every((s) => rootOnly.test(s.trim()))) continue;
+    const position = /(?:^|;)\s*position:\s*([\w-]+)/.exec(r.body);
+    if (position) assert.equal(position[1], 'fixed', `${r.prelude} keeps the root fixed`);
+  }
+});
+
+test('style-text-restores-pointer-events', () => {
+  assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
+  const rules = selectorRules(STYLE_TEXT);
+  const idx = rules.findIndex((r) => r.prelude.replace(/\s+/g, ' ') === '.vibefit-overlay, .vibefit-overlay *');
+  assert.ok(idx >= 0, 'the pointer-events restore rule exists');
+  assert.match(rules[idx].body, /pointer-events:\s*auto/);
+  assert.equal(idx, 0, 'it is the very first rule so nothing later can override it');
+  const pillIdx = rules.findIndex((r) => r.prelude === '.vibefit-pill');
+  assert.ok(pillIdx > idx, 'and it precedes the .vibefit-pill rule');
+});
+
+test('style-text-ports-prototype-spec', () => {
+  assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
+  const css = STYLE_TEXT.replace(/\s+/g, ' ');
+  for (const expected of [
+    'border-radius: 24px',
+    '0 28px 70px -14px rgba(15, 23, 42, 0.16)',
+    '0 12px 30px -6px rgba(15, 23, 42, 0.12)',
+    '#0D9488',
+    '9999px',
+    'backdrop-filter: blur(16px)',
+    '-webkit-backdrop-filter: blur(16px)',
+    'tabular-nums',
+    '@keyframes vibefit-breathe',
+    'transform: scale(0.88)',
+    'transform: scale(1.14)',
+  ]) {
+    assert.ok(css.includes(expected), `STYLE_TEXT ports "${expected}"`);
+  }
+});
+
+// Minimal DOM fake: a <head> that records appended children and an
+// getElementById that scans them (same shape the wiring tests use).
+function fakeDocument() {
+  const makeElement = (tagName) => ({
+    tagName: String(tagName).toUpperCase(),
+    id: '',
+    attrs: {},
+    textContent: '',
+    parentNode: null,
+    setAttribute(name, value) {
+      this.attrs[name] = String(value);
+    },
+    remove() {
+      if (this.parentNode) this.parentNode.removeChild(this);
+    },
+  });
+  const head = {
+    children: [],
+    appendChild(child) {
+      child.parentNode = head;
+      head.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const i = head.children.indexOf(child);
+      if (i >= 0) head.children.splice(i, 1);
+      child.parentNode = null;
+      return child;
+    },
+  };
+  return {
+    head,
+    createElement: makeElement,
+    getElementById(id) {
+      return head.children.find((c) => c.id === id) ?? null;
+    },
+  };
+}
+
+test('inject-styles-creates-and-removes-style-element', () => {
+  assert.equal(typeof injectStyles, 'function', 'client.js exposes injectStyles on __test');
+  const doc = fakeDocument();
+  const cleanup = injectStyles(doc);
+  assert.equal(typeof cleanup, 'function', 'returns a cleanup');
+  assert.equal(doc.head.children.length, 1, 'one style element appended');
+  const el = doc.head.children[0];
+  assert.equal(el.tagName, 'STYLE');
+  assert.equal(el.id, 'vibefit-styles');
+  assert.equal(el.attrs['data-plugin'], 'vibefit');
+  assert.equal(el.textContent, STYLE_TEXT, 'carries the full stylesheet');
+  assert.equal(doc.getElementById('vibefit-styles'), el, 'findable by id');
+
+  cleanup();
+  assert.equal(doc.head.children.length, 0, 'cleanup removed the style element');
+  cleanup();
+  assert.equal(doc.head.children.length, 0, 'calling the cleanup twice is harmless');
+
+  // Re-inject after removal → a fresh element, still exactly one.
+  injectStyles(doc)();
+  assert.equal(doc.head.children.length, 0, 'a second inject/cleanup cycle leaves nothing behind');
+
+  // Existing element is reused, never duplicated, and still cleaned up.
+  injectStyles(doc);
+  const cleanupExisting = injectStyles(doc);
+  assert.equal(doc.head.children.length, 1, 'no duplicate <style>');
+  cleanupExisting();
+  assert.equal(doc.head.children.length, 0, 'the reused element is removed by the cleanup');
+
+  // No document at all: silent no-op cleanup, nothing thrown.
+  const noop = injectStyles(undefined);
+  assert.equal(typeof noop, 'function');
+  assert.doesNotThrow(() => noop());
+  // A document double without <head>/createElement: silent too (overlay still renders).
+  assert.doesNotThrow(() => injectStyles({})());
 });

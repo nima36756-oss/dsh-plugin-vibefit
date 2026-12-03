@@ -92,6 +92,11 @@ function loadWiredClient(extras) {
       return getSnapshot();
     },
     useEffect() {},
+    // Local UI state (peek popover, gif load status) renders its initial
+    // value; setters are inert in this element-level harness.
+    useState(initial) {
+      return [typeof initial === 'function' ? initial() : initial, () => {}];
+    },
   };
   const fakeRequire = (name) => {
     if (name === 'react') return fakeReact;
@@ -165,11 +170,46 @@ function makeTimers() {
   };
 }
 
-// Recording document with a settable visibilityState.
+// Recording document with a settable visibilityState. `head` is a minimal
+// <head> double (appendChild/removeChild + getElementById by scan) so the
+// stylesheet injection in apply() can be observed and disposed.
 function makeDocument() {
   const byType = new Map();
+  const head = {
+    children: [],
+    appendChild(child) {
+      child.parentNode = head;
+      head.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      const index = head.children.indexOf(child);
+      if (index >= 0) head.children.splice(index, 1);
+      child.parentNode = null;
+      return child;
+    },
+  };
   return {
     visibilityState: 'visible',
+    head,
+    createElement(tagName) {
+      return {
+        tagName: String(tagName).toUpperCase(),
+        id: '',
+        attrs: {},
+        textContent: '',
+        parentNode: null,
+        setAttribute(name, value) {
+          this.attrs[name] = String(value);
+        },
+        remove() {
+          if (this.parentNode) this.parentNode.removeChild(this);
+        },
+      };
+    },
+    getElementById(id) {
+      return head.children.find((child) => child.id === id) ?? null;
+    },
     addEventListener(type, fn, options) {
       const list = byType.get(type) ?? [];
       list.push({ fn, options });
@@ -686,10 +726,47 @@ test('apply-registers-shell-overlay', async () => {
   assert.equal(vdom.props['data-vibefit-overlay'], 'true');
   assert.equal(vdom.props['data-view'], 'pill', 'initial snapshot is the pill view');
 
-  assert.equal(ctx.effects.length, 2, 'wiring + boot effects registered');
+  assert.equal(ctx.effects.length, 3, 'stylesheet + wiring + boot effects registered');
   assert.equal(env.timers.liveIntervals().length, 1, 'wiring started the tick interval');
+
+  // The stylesheet is injected into the document BEFORE the slot registers,
+  // under the plugin-scoped id, carrying the full STYLE_TEXT.
+  const style = env.doc.getElementById('vibefit-styles');
+  assert.ok(style, 'document received <style id="vibefit-styles">');
+  assert.equal(style.tagName, 'STYLE');
+  assert.equal(style.attrs['data-plugin'], 'vibefit');
+  assert.equal(style.textContent, env.seal.STYLE_TEXT, 'style element carries the full stylesheet');
+  assert.equal(env.doc.head.children.length, 1, 'exactly one style element');
   await settle();
   assert.equal(env.router.calls.length, 2, 'boot hydration ran');
+});
+
+test('dispose-removes-style-element', () => {
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  env.client.apply(ctx);
+  assert.ok(env.doc.getElementById('vibefit-styles'), 'style injected on apply');
+
+  // Host disposal runs every registered effect cleanup.
+  for (const entry of ctx.effects) entry.cleanup();
+  for (const entry of ctx.effects) entry.disposed = true;
+  assert.equal(env.doc.getElementById('vibefit-styles'), null, 'style element removed on dispose');
+  assert.equal(env.doc.head.children.length, 0, 'document head left clean');
+
+  // Disposing twice is harmless.
+  for (const entry of ctx.effects) entry.cleanup();
+  assert.equal(env.doc.head.children.length, 0);
+});
+
+test('apply-without-document-still-registers-overlay', () => {
+  // No `document` in the sandbox and none on ctx: injection is skipped
+  // silently and the overlay still gets its seat.
+  const { state: clockState, FakeDate } = makeClock(START_MS);
+  const client = loadWiredClient({ Date: FakeDate });
+  const ctx = makeCtx({ sessionStatus: null });
+  assert.doesNotThrow(() => client.apply(ctx));
+  assert.equal(ctx.slots.registrations.length, 1, 'overlay registered without a document');
+  assert.equal(ctx.effects.length, 2, 'stylesheet + boot effects registered');
 });
 
 test('apply-registers-overlay-when-uiSession-missing', async () => {
@@ -703,7 +780,7 @@ test('apply-registers-overlay-when-uiSession-missing', async () => {
     id: 'vibefit-wellness-overlay',
     order: 90,
   });
-  assert.equal(ctx.effects.length, 1, 'session/input/tick wiring skipped, boot still on');
+  assert.equal(ctx.effects.length, 2, 'session/input/tick wiring skipped, stylesheet + boot still on');
   assert.equal(env.timers.liveIntervals().length, 0, 'no tick interval without uiSession');
   assert.equal(env.doc.listeners('keydown').length, 0, 'no input listeners without uiSession');
   await settle();

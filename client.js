@@ -762,6 +762,305 @@ window.__ModuleLoader__.load({
     const GifFramePlanner = { computeDiffSeries, analyze, currentFrameIndex };
 
     // ═════════════════════════════════════════════════════════════════════
+    // Overlay stylesheet (Task 8 fix)
+    //
+    // The overlay ships its CSS inside the bundle: `STYLE_TEXT` is the whole
+    // stylesheet and `injectStyles(doc)` mounts it as a single <style> in the
+    // document head, returning the cleanup apply() wires through ctx.effect.
+    // Isolation is by prefix, not Shadow DOM (design ruling): every selector
+    // lives under the `.vibefit-overlay` root so host styles never leak in
+    // and nothing here reaches host globals. The host `shell.overlay` layer
+    // is `position:absolute; inset:0; pointer-events:none` and restores
+    // pointer events on direct children only — the root pins itself to the
+    // viewport's bottom-right and re-asserts pointer-events on every control.
+    // ═════════════════════════════════════════════════════════════════════
+
+    const STYLE_ID = 'vibefit-styles';
+
+    const STYLE_TEXT = `
+/* pointer events first: the shell.overlay layer disables them and only
+   restores direct children — the root and every control opt back in. */
+.vibefit-overlay, .vibefit-overlay * { pointer-events: auto; }
+
+.vibefit-overlay {
+  position: fixed;
+  right: 24px;
+  bottom: 80px;
+  z-index: 1;
+  max-width: 404px;
+  color: #0F172A;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-size: 12px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+.vibefit-overlay button {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+
+/* ── pill ── */
+.vibefit-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.96);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 12px 30px -6px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.08);
+  font-size: 12px;
+  font-weight: 500;
+  color: #1E293B;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+.vibefit-pill::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #0D9488;
+}
+.vibefit-pill:hover { transform: translateY(-1px); }
+.vibefit-pill-title { white-space: nowrap; }
+.vibefit-pill-badge {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #F1F5F9;
+  font-size: 11px;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── card shell (hub / practice / celebrating) ── */
+.vibefit-overlay[data-view="hub"],
+.vibefit-overlay[data-view="practice"],
+.vibefit-overlay[data-view="celebrating"] {
+  width: 384px;
+  background: #FFFFFF;
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow:
+    0 28px 70px -14px rgba(15, 23, 42, 0.16),
+    0 10px 24px -8px rgba(15, 23, 42, 0.07),
+    0 0 0 1px rgba(15, 23, 42, 0.07);
+}
+.vibefit-overlay[data-view="practice"],
+.vibefit-overlay[data-view="celebrating"] { width: 404px; }
+
+/* ── hub ── (the fixed root already positions the absolute close button) */
+.vibefit-hub-title {
+  padding: 16px 56px 12px 20px;
+  font-size: 15px;
+  font-weight: 600;
+  border-bottom: 1px solid #F1F5F9;
+}
+.vibefit-overlay[data-view="hub"] .vibefit-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+}
+.vibefit-domain {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 12px 16px 0;
+  padding: 10px 12px;
+  border: 1px solid #E2E8F0;
+  border-radius: 14px;
+}
+.vibefit-domain:last-of-type { margin-bottom: 16px; }
+.vibefit-domain-head {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.vibefit-domain-name { font-size: 13px; font-weight: 600; }
+.vibefit-domain-done { font-size: 11px; color: #0D9488; }
+.vibefit-domain .vibefit-move {
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid #E2E8F0;
+  background: #F8FAFC;
+  cursor: pointer;
+  font-size: 11px;
+  color: #1E293B;
+  transition: background 0.15s ease;
+}
+.vibefit-domain .vibefit-move:hover { background: #F1F5F9; }
+
+/* ── media area ── */
+.vibefit-media {
+  width: 100%;
+  height: 248px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #FFFFFF;
+  overflow: hidden;
+}
+.vibefit-onboarding + .vibefit-media { height: 156px; }
+.vibefit-gif { height: 100%; width: auto; max-width: 100%; object-fit: contain; }
+.vibefit-audio { display: none; }
+
+/* ── onboarding ── */
+.vibefit-onboarding {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  margin: 10px 14px 12px;
+  padding: 12px 14px;
+  background: #F8FAFC;
+  border: 1px solid #F1F5F9;
+  border-radius: 16px;
+}
+.vibefit-step-tag { font-size: 11px; font-weight: 600; color: #0D9488; margin-bottom: 4px; }
+.vibefit-step-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.vibefit-step-detail { font-size: 12px; color: #64748B; line-height: 1.5; }
+.vibefit-skip {
+  margin-top: 10px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: #0F172A;
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.vibefit-skip-hint { margin-top: 6px; font-size: 11px; color: #94A3B8; }
+
+/* ── practice bar ── */
+.vibefit-practice {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px 14px;
+  border-top: 1px solid #F1F5F9;
+}
+.vibefit-countdown {
+  font-size: 30px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.vibefit-phase-label {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #0D9488;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.vibefit-immersing { font-size: 11px; color: #94A3B8; }
+.vibefit-help {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid #E2E8F0;
+  background: #fff;
+  color: #64748B;
+  font-size: 12px;
+  cursor: pointer;
+}
+.vibefit-mute,
+.vibefit-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: #94A3B8;
+  font-size: 14px;
+  cursor: pointer;
+}
+.vibefit-mute[data-muted="false"] { background: #F0FDFA; color: #0D9488; }
+.vibefit-mute[data-muted="true"] { filter: grayscale(1); opacity: 0.6; }
+
+/* ── celebrating ── */
+.vibefit-celebrating { padding: 28px 20px; text-align: center; }
+.vibefit-celebrate-text { font-size: 16px; font-weight: 600; color: #0D9488; }
+
+/* ── breathing ring (eye poses / gif fallback) ── */
+.vibefit-breathing {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 140px;
+  height: 140px;
+  color: #0F766E;
+}
+.vibefit-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  animation: vibefit-breathe 6s ease-in-out infinite;
+}
+@keyframes vibefit-breathe {
+  0%, 100% { transform: scale(0.88); opacity: 0.55; }
+  50% { transform: scale(1.14); opacity: 0.95; }
+}
+.vibefit-breathing-text {
+  font-size: 13px;
+  font-weight: 500;
+  text-align: center;
+  padding: 0 12px;
+  color: #0F766E;
+}
+`;
+
+    /**
+     * injectStyles(doc) → cleanup
+     * Mounts `<style id="vibefit-styles" data-plugin="vibefit">` with the
+     * full stylesheet in `doc.head`. Idempotent: an existing element is
+     * reused and still returned a cleanup. Without a usable document (no
+     * `<head>`/createElement — test doubles, SSR) nothing is injected and a
+     * no-op cleanup comes back: the overlay still renders, just unstyled.
+     */
+    function injectStyles(doc) {
+      const noop = () => {};
+      if (
+        !doc ||
+        typeof doc.createElement !== 'function' ||
+        !doc.head ||
+        typeof doc.head.appendChild !== 'function'
+      ) {
+        return noop;
+      }
+      let el = typeof doc.getElementById === 'function' ? doc.getElementById(STYLE_ID) : null;
+      if (!el) {
+        el = doc.createElement('style');
+        el.id = STYLE_ID;
+        if (typeof el.setAttribute === 'function') el.setAttribute('data-plugin', 'vibefit');
+        el.textContent = STYLE_TEXT;
+        doc.head.appendChild(el);
+      }
+      let removed = false;
+      return () => {
+        if (removed) return;
+        removed = true;
+        if (el.parentNode && typeof el.parentNode.removeChild === 'function') el.parentNode.removeChild(el);
+        else if (typeof el.remove === 'function') el.remove();
+      };
+    }
+
+    // ═════════════════════════════════════════════════════════════════════
     // Overlay renderer (Task 8)
     //
     // renderVibeFit(h, ui, data, str, handlers) → vdom is pure: `h` is
@@ -1040,6 +1339,9 @@ window.__ModuleLoader__.load({
         // Guard rail: without the slots service there is no UI seat at all —
         // leave before any subscription or fetch is created.
         if (!ctx || !ctx.slots) return;
+        // Stylesheet first, before the overlay takes its seat, so the very
+        // first frame is already styled. Released with the plugin.
+        ctx.effect(() => injectStyles(ctx.document || (typeof globalThis !== 'undefined' ? globalThis.document : undefined)));
         const store = createDispatcher({
           createState: () => createInitialState({ now: Date.now() }),
           advance,
@@ -1065,6 +1367,9 @@ window.__ModuleLoader__.load({
         planAudioCommands,
         GifFramePlanner,
         renderVibeFit,
+        STYLE_ID,
+        STYLE_TEXT,
+        injectStyles,
       },
     };
   },
