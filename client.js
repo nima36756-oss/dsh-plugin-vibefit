@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     'use strict';
 
     // ═════════════════════════════════════════════════════════════════════
-    // Core client state machine (Task 6)
+    // Core client state machine (Task 6, v2: Task 2)
     //
     // A pure, deterministic reducer: every time source is injected
     // (`opts.now`, every `tick` event carries `now`), randomness is
@@ -12,13 +12,33 @@ window.__ModuleLoader__.load({
     // and nothing here touches React/DOM/timers/browser storage. The wiring
     // (Task 7) and renderer (Task 8) consume the state + effects this
     // module produces; `__test` is a test seam nobody calls at runtime.
+    //
+    // v2 flow: pill ──(AI waiting ≥ 8s ∧ idle ∧ visible ∧ ≥ 30 min since the
+    // last break ∧ something eligible)──▶ preview (10s countdown; any input
+    // or the AI answering cancels) ──▶ practice ──▶ celebrating ──▶ pill,
+    // where the finished break is recorded and the 30-minute interval
+    // restarts. The reducer emits no UI copy of its own.
     // ═════════════════════════════════════════════════════════════════════
 
     // ── product constants (Global Constraints, values verbatim) ──
+    // The library's `policy` is the source of truth for the first four; the
+    // explicit `opts.*` overrides win over both (tests inject every clock).
     const GRACE_SECONDS = 8;
     const IDLE_SECONDS = 3.5;
+    const PREVIEW_COUNTDOWN_SECONDS = 10;
+    const MIN_BREAK_INTERVAL_MINUTES = 30;
     const AUTO_CLOSE_DELAY_MS = 850;
     const HYSTERESIS_MS = 1000;
+
+    // Tier order of the quota policy (light 2–4 / medium 0–3 / heavy 0–2).
+    // `policy.quotas` in the library overrides these; the tier vocabulary
+    // never reaches a UI string — it lives in the record and the picker only.
+    const TIER_ORDER = ['light', 'medium', 'heavy'];
+    const DEFAULT_QUOTAS = {
+      light: { dailyMin: 2, dailyMax: 4 },
+      medium: { dailyMin: 0, dailyMax: 3 },
+      heavy: { dailyMin: 0, dailyMax: 2 },
+    };
 
     // ── pure helpers ──
     // Local calendar day, same semantics as the host's normalizeDayKey:
@@ -29,21 +49,42 @@ window.__ModuleLoader__.load({
       return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     }
 
-    function cloneRecord(record) {
-      return {
-        ...record,
-        completedDomains: [...(Array.isArray(record.completedDomains) ? record.completedDomains : [])],
-      };
+    const emptyTiers = () => ({ light: [], medium: [], heavy: [] });
+
+    function cloneTiers(tiers) {
+      const out = emptyTiers();
+      for (const tier of TIER_ORDER) out[tier] = Array.isArray(tiers?.[tier]) ? [...tiers[tier]] : [];
+      return out;
     }
 
-    // Host-envelope-shaped record with `defaultMuted=true` when absent.
+    function cloneRecord(record) {
+      return { ...record, completedByTier: cloneTiers(record.completedByTier) };
+    }
+
+    // Strings only: a malformed persisted list never reaches the quota math.
+    function normalizeTiers(value) {
+      const out = emptyTiers();
+      if (!value || typeof value !== 'object') return out;
+      for (const tier of TIER_ORDER) {
+        const list = value[tier];
+        if (Array.isArray(list)) out[tier] = list.filter((id) => typeof id === 'string' && id !== '');
+      }
+      return out;
+    }
+
+    // Host-envelope-shaped v2 record with `defaultMuted=true` when absent.
+    // A legacy v1 envelope (`completedDomains`, no `lastBreakEndAt`) is
+    // tolerated: its domains are ignored and nothing is mapped — the day's
+    // tier quota simply starts fresh; the mute preference survives.
     function normalizeRecord(record, fallbackDayKey) {
       const base = record && typeof record === 'object' ? record : {};
+      const stamp = base.lastBreakEndAt;
       return {
-        version: base.version === undefined ? 1 : base.version,
+        version: 2,
         dayKey:
           typeof base.dayKey === 'string' && base.dayKey !== '' ? base.dayKey : (fallbackDayKey || ''),
-        completedDomains: Array.isArray(base.completedDomains) ? [...base.completedDomains] : [],
+        completedByTier: normalizeTiers(base.completedByTier),
+        lastBreakEndAt: Number.isFinite(stamp) && stamp > 0 ? stamp : 0, // 0 = no break yet
         isMuted: base.isMuted !== false,
       };
     }
@@ -54,13 +95,39 @@ window.__ModuleLoader__.load({
     // clock (NTP correction, manual date change, timezone fix) keeps the
     // record and its quota exactly as they are and persists nothing: the
     // same monotonicity principle as the negative-delta guard in `tick`.
+    // The tier quota belongs to its day; the break timestamp does not (a
+    // break at 23:55 still counts at 00:05).
     function rekeyForward(record, todayKey) {
       if (record.dayKey === '' || !(todayKey > record.dayKey)) return null;
       const rekeyed = cloneRecord(record);
       rekeyed.dayKey = todayKey;
-      rekeyed.completedDomains = [];
+      rekeyed.completedByTier = emptyTiers();
       return rekeyed;
     }
+
+    // The exercise library as a list. v2 ships `exercises[]`; an id-keyed
+    // map is tolerated so a not-yet-migrated consumer (and its fixtures)
+    // keeps working — the reducer only ever looks exercises up by id.
+    function exerciseList(data) {
+      if (!data || typeof data !== 'object') return [];
+      const list = data.exercises;
+      if (Array.isArray(list)) return list;
+      return list && typeof list === 'object' ? Object.values(list) : [];
+    }
+
+    function findExercise(data, id) {
+      return exerciseList(data).find((ex) => ex && typeof ex === 'object' && ex.id === id) ?? null;
+    }
+
+    // ── v2 timeline anchors (ms, or null when the library entry lacks them):
+    // the practice begins at practiceStartSec and is over at bellDoneAtSec
+    // (the done bell; the audio's completion cue follows to totalSec). ──
+    const secFieldMs = (ex, field) => {
+      const sec = Number(ex?.timeline?.[field]);
+      return Number.isFinite(sec) && sec >= 0 ? sec * 1000 : null;
+    };
+    const practiceStartMs = (ex) => secFieldMs(ex, 'practiceStartSec');
+    const practiceEndMs = (ex) => secFieldMs(ex, 'bellDoneAtSec');
 
     // ── exported test surface ──
 
@@ -79,8 +146,8 @@ window.__ModuleLoader__.load({
       const normalized = normalizeRecord(record, fallback);
       const stored = rekeyForward(normalized, todayKey) ?? normalized;
       return {
-        viewMode: 'pill', // 'pill' | 'hub' | 'practice' | 'celebrating'
-        record: stored, // persisted host envelope {version, dayKey, completedDomains, isMuted}
+        viewMode: 'pill', // 'pill' | 'hub' | 'preview' | 'practice' | 'celebrating'
+        record: stored, // persisted host envelope {version, dayKey, completedByTier, lastBreakEndAt, isMuted}
         data: null, // exercises library, set by hydrate
         visible: true,
         running: false, // any session running (wiring consolidates the map)
@@ -91,49 +158,125 @@ window.__ModuleLoader__.load({
         idleMs: 0, // accumulated while all-idle (hysteresis hold)
         turnOver: false, // an all-idle hold > hysteresisMs happened since last running
         triggeredThisTurn: false, // one-pop-per-turn lock
+        preview: null, // null | { id, remainingMs } — only in the 'preview' view
         session: null, // null | { id, elapsedMs, credited }
-        celebrateRemainingMs: 0, // check window after practiceEndSec
+        celebrateRemainingMs: 0, // check window after bellDoneAtSec
       };
     }
 
     /**
      * pickUnfinished(S, data, random = Math.random) → id|null
-     * Unfinished domains only: one random domain, then one random move of
-     * that domain. Determinism is injected through `random` (R2).
+     * Tier-quota-aware pick among the exercises not done today (dedupe by
+     * id). An exercise is eligible when its id is not listed for its tier
+     * today and that tier's list is still below `dailyMax`.
+     *   1. light below `dailyMin` → a light exercise (so light is guaranteed
+     *      its two breaks a day);
+     *   2. otherwise medium, then heavy;
+     *   3. otherwise light again, while its own quota allows;
+     *   4. nothing eligible → null. (`dailyTargetTotal` is Hub copy only.)
+     * Determinism is injected through `random`: exactly one draw per pick,
+     * consumed only when a pool has something to draw from.
      */
     function pickUnfinished(S, data, random = Math.random) {
-      if (!data || !Array.isArray(data.painDomains)) return null;
-      const done = new Set(S.record.completedDomains);
-      const pool = data.painDomains
-        .filter((domain) => !done.has(domain.id))
-        .map((domain) => domain.id);
-      if (pool.length === 0) return null;
-      const domainId = pool[Math.floor(random() * pool.length) % pool.length];
-      const domain = data.painDomains.find((d) => d.id === domainId);
-      const moves = Array.isArray(domain?.moves) ? domain.moves : [];
-      if (moves.length === 0) return null;
-      return moves[Math.floor(random() * moves.length) % moves.length];
+      if (!data || typeof data !== 'object') return null;
+      const tiers = data.tiers;
+      if (!tiers || typeof tiers !== 'object') return null;
+      const quotas = data.policy && typeof data.policy === 'object' ? data.policy.quotas : null;
+      const quota = (tier, key) => {
+        const value = quotas?.[tier]?.[key];
+        return Number.isFinite(value) && value >= 0 ? value : DEFAULT_QUOTAS[tier][key];
+      };
+      const done = S.record.completedByTier;
+      const doneList = (tier) => (Array.isArray(done?.[tier]) ? done[tier] : []);
+      const takeFrom = (tier) => {
+        const listed = doneList(tier);
+        if (listed.length >= quota(tier, 'dailyMax')) return null;
+        const pool = (Array.isArray(tiers[tier]) ? tiers[tier] : []).filter((id) => !listed.includes(id));
+        if (pool.length === 0) return null;
+        const roll = Number(random());
+        const index = Number.isFinite(roll) ? Math.floor(roll * pool.length) % pool.length : 0;
+        return pool[(index + pool.length) % pool.length];
+      };
+
+      if (doneList('light').length < quota('light', 'dailyMin')) {
+        const id = takeFrom('light');
+        if (id) return id;
+      }
+      for (const tier of ['medium', 'heavy']) {
+        const id = takeFrom(tier);
+        if (id) return id;
+      }
+      return takeFrom('light');
     }
 
-    /** currentStepIndex(ex, tSec) → 0|1|2 — the three onboarding cards. */
+    /**
+     * currentStepIndex(ex, tSec) → 0|1|2 — the three onboarding cards.
+     * v1 timeline rule (step2At/step3At), kept because the renderer's card
+     * stack still reads it; the v2 switch points (introCues[].cardSwitchAtSec)
+     * belong to that renderer migration.
+     */
     function currentStepIndex(ex, tSec) {
       if (tSec < ex.timeline.step2At) return 0;
       if (tSec < ex.timeline.step3At) return 1;
       return 2;
     }
 
-    /** formatCountdown(ex, tSec) → 'NNs' — ceil(practiceEndSec − tSec), floored at 0. */
+    /** formatCountdown(ex, tSec) → 'NNs' — ceil(bellDoneAtSec − tSec), floored at 0. */
     function formatCountdown(ex, tSec) {
-      return `${Math.max(0, Math.ceil(ex.timeline.practiceEndSec - tSec))}s`;
+      const endMs = practiceEndMs(ex);
+      return `${Math.max(0, Math.ceil((endMs === null ? 0 : endMs) / 1000 - tSec))}s`;
     }
 
     // ── the reducer ──
 
+    // Drop the preview: back to the pill, the turn stays locked, nothing is
+    // credited. `withSound` → the skip cue (the user said no, thanks); a turn
+    // that simply ended cancels silently — nobody skipped.
+    function cancelPreview(s, effects, withSound) {
+      s.viewMode = 'pill';
+      s.preview = null;
+      s.triggeredThisTurn = true;
+      if (withSound) effects.push({ to: 'ui', op: 'skip-audio' });
+    }
+
+    // Begin the practice that the preview announced (or the hub picked).
+    function startPractice(s, effects, id) {
+      s.preview = null;
+      s.viewMode = 'practice';
+      s.celebrateRemainingMs = 0;
+      s.session = { id, elapsedMs: 0, credited: false };
+      effects.push({ to: 'ui', op: 'start', id, elapsedMs: 0 });
+    }
+
+    // The break is over (the celebration ended, or the finished card was
+    // closed): credit the exercise under its tier — an id is listed once —
+    // stamp when the break ended (the interval is measured from here, the
+    // pill return, not from the hold's last second) and release the session.
+    // One-shot by construction: with the session gone a second call no-ops.
+    function finishBreak(s, effects, now) {
+      const session = s.session;
+      if (!session || !session.credited) return false;
+      const ex = findExercise(s.data, session.id);
+      if (TIER_ORDER.includes(ex?.tier) && !s.record.completedByTier[ex.tier].includes(session.id)) {
+        s.record.completedByTier[ex.tier].push(session.id);
+      }
+      s.record.lastBreakEndAt = now;
+      s.session = null;
+      effects.push({ to: 'store', op: 'put', record: cloneRecord(s.record) });
+      return true;
+    }
+
     /**
      * advance(S, event, opts) → {state: S2, effects: E[]}
-     * opts: { now, graceSec, idleSec, autoCloseDelayMs, hysteresisMs, random }
+     * opts: { now, graceSec, idleSec, previewCountdownSec, minBreakIntervalMinutes,
+     *         autoCloseDelayMs, hysteresisMs, random }
      * — all injected so the machine is fully deterministic. The effective
      * now is `event.now ?? opts.now`; every tick event MUST carry `now` (R3).
+     * Gate and interval lengths default to the library's `policy` (single
+     * source of truth), then to the module constants.
+     * Effects: {to:'store',op:'put'} on record changes; {to:'ui',op:'start'}
+     * when a practice begins, 'seek' on skip, 'auto-close' when the hold
+     * ends, 'skip-audio' when the user cancels the preview.
      */
     function advance(prev, event, opts = {}) {
       if (!prev || typeof prev !== 'object') {
@@ -153,8 +296,21 @@ window.__ModuleLoader__.load({
         now = opts.now;
       }
 
-      const graceSec = opts.graceSec === undefined ? GRACE_SECONDS : opts.graceSec;
-      const idleSec = opts.idleSec === undefined ? IDLE_SECONDS : opts.idleSec;
+      const policy = prev.data && typeof prev.data === 'object' ? prev.data.policy : null;
+      const fromPolicy = (key, fallback) => {
+        const value = policy ? policy[key] : undefined;
+        return Number.isFinite(value) && value >= 0 ? value : fallback;
+      };
+      const graceSec = opts.graceSec === undefined ? fromPolicy('waitGateSeconds', GRACE_SECONDS) : opts.graceSec;
+      const idleSec = opts.idleSec === undefined ? fromPolicy('inputIdleSeconds', IDLE_SECONDS) : opts.idleSec;
+      const previewSec =
+        opts.previewCountdownSec === undefined
+          ? fromPolicy('previewCountdownSeconds', PREVIEW_COUNTDOWN_SECONDS)
+          : opts.previewCountdownSec;
+      const intervalMs =
+        (opts.minBreakIntervalMinutes === undefined
+          ? fromPolicy('minBreakIntervalMinutes', MIN_BREAK_INTERVAL_MINUTES)
+          : opts.minBreakIntervalMinutes) * 60_000;
       const autoCloseMs =
         opts.autoCloseDelayMs === undefined ? AUTO_CLOSE_DELAY_MS : opts.autoCloseDelayMs;
       const hysteresisMs = opts.hysteresisMs === undefined ? HYSTERESIS_MS : opts.hysteresisMs;
@@ -164,6 +320,7 @@ window.__ModuleLoader__.load({
         ...prev,
         record: cloneRecord(prev.record),
         session: prev.session ? { ...prev.session } : null,
+        preview: prev.preview ? { ...prev.preview } : null,
       };
       const effects = [];
 
@@ -205,6 +362,12 @@ window.__ModuleLoader__.load({
             }
             s.turnOver = false;
             s.idleMs = 0;
+          } else if (!running && s.running && s.viewMode === 'preview') {
+            // Falling edge while the preview counts down: the AI answered,
+            // the waiting window is over (Review Focus 1). Silent cancel —
+            // no onboarding, no credit, no skip sound.
+            s.viewMode = 'pill';
+            s.preview = null;
           }
           s.running = running;
           s.pending = !!event.pending;
@@ -213,6 +376,14 @@ window.__ModuleLoader__.load({
 
         case 'input': {
           s.lastInputAt = now;
+          // Any key / pointer during the preview is a "no, thanks".
+          if (s.viewMode === 'preview') cancelPreview(s, effects, true);
+          break;
+        }
+
+        case 'preview-cancel': {
+          // The preview card's skip button.
+          if (s.viewMode === 'preview') cancelPreview(s, effects, true);
           break;
         }
 
@@ -235,39 +406,47 @@ window.__ModuleLoader__.load({
         }
 
         case 'close': {
-          // User-initiated (×/Esc): collapse to the pill, never credit,
-          // keep the turn lock (AC-6). Emits nothing — the UI already knows.
-          if (s.viewMode === 'practice' || s.viewMode === 'celebrating' || s.viewMode === 'hub') {
+          // User-initiated (×/Esc). A practice in progress collapses to the
+          // pill without credit (AC-6); a finished one (celebrating) is a
+          // break that happened — it is committed here instead of lost. The
+          // turn lock is kept in every case. Emits nothing to the UI — the
+          // UI already knows.
+          if (s.viewMode === 'celebrating') finishBreak(s, effects, now);
+          if (
+            s.viewMode === 'practice' ||
+            s.viewMode === 'celebrating' ||
+            s.viewMode === 'hub' ||
+            s.viewMode === 'preview'
+          ) {
             s.viewMode = 'pill';
             s.session = null; // release audio (Task 8 derives stop from this)
             s.celebrateRemainingMs = 0;
+            s.preview = null; // a closed preview is dropped silently
           }
           break;
         }
 
         case 'start': {
-          // Manual hub start: never quota-gated (AC-7), also consumes the
-          // turn lock so the same turn cannot re-pop right after.
-          const ex = s.data && s.data.exercises ? s.data.exercises[event.id] : undefined;
+          // Manual hub start: gated by neither quota nor the break interval
+          // (AC-7, AC-v2-2), also consumes the turn lock so the same turn
+          // cannot re-pop right after.
+          const ex = findExercise(s.data, event.id);
           if (!ex) break;
-          s.viewMode = 'practice';
-          s.celebrateRemainingMs = 0;
-          s.session = { id: event.id, elapsedMs: 0, credited: false };
           s.triggeredThisTurn = true;
-          effects.push({ to: 'ui', op: 'start', id: event.id, elapsedMs: 0 });
+          startPractice(s, effects, event.id);
           break;
         }
 
         case 'skip': {
-          // Elapsed jumps to onboardingSec (only forward); the audio surface
-          // gets the seek so the track continues seamlessly (AC-2/AC-3).
+          // Elapsed jumps to practiceStartSec (only forward); the audio
+          // surface gets the seek so the track continues seamlessly (AC-2/AC-3).
           if (s.viewMode !== 'practice' || !s.session) break;
-          const ex = s.data?.exercises?.[s.session.id];
-          if (!ex) break;
-          const onbMs = ex.timeline.onboardingSec * 1000;
-          if (s.session.elapsedMs < onbMs) {
-            s.session.elapsedMs = onbMs;
-            effects.push({ to: 'ui', op: 'seek', elapsedMs: onbMs });
+          const ex = findExercise(s.data, s.session.id);
+          const startMs = practiceStartMs(ex);
+          if (startMs === null) break;
+          if (s.session.elapsedMs < startMs) {
+            s.session.elapsedMs = startMs;
+            effects.push({ to: 'ui', op: 'seek', elapsedMs: startMs });
           }
           break;
         }
@@ -294,8 +473,8 @@ window.__ModuleLoader__.load({
           }
 
           if (s.viewMode === 'practice' && s.session) {
-            const ex = s.data?.exercises?.[s.session.id];
-            const endMs = ex ? ex.timeline.practiceEndSec * 1000 : null;
+            const ex = findExercise(s.data, s.session.id);
+            const endMs = practiceEndMs(ex);
             // Clock master: while the audio element is healthy the wiring
             // reports its playback position (`audioMs`) and the session clock
             // IS that position — one clock for picture and sound, so the
@@ -307,15 +486,11 @@ window.__ModuleLoader__.load({
               s.session.elapsedMs += dd; // approval pauses the countdown
             }
             if (!s.session.credited && endMs !== null && s.session.elapsedMs >= endMs) {
-              s.session.credited = true; // idempotent: a second crossing credits nothing
-              const domainId = ex.domainId;
-              if (domainId && !s.record.completedDomains.includes(domainId)) {
-                s.record.completedDomains.push(domainId);
-                effects.push({ to: 'store', op: 'put', record: cloneRecord(s.record) });
-              }
+              s.session.credited = true; // idempotent: a second crossing changes nothing
               s.viewMode = 'celebrating';
               s.celebrateRemainingMs = autoCloseMs;
               effects.push({ to: 'ui', op: 'auto-close' });
+              // The record is written when the celebration ends (below).
             }
           } else if (s.viewMode === 'celebrating') {
             if (dd > 0) {
@@ -323,8 +498,17 @@ window.__ModuleLoader__.load({
               if (s.celebrateRemainingMs <= 0) {
                 s.celebrateRemainingMs = 0;
                 s.viewMode = 'pill'; // back to the pill
-                s.session = null; // release audio
+                finishBreak(s, effects, now); // credit + break timestamp + release audio
               }
+            }
+          } else if (s.viewMode === 'preview' && s.preview) {
+            // Wall-clock countdown (never the <audio> position riding on the
+            // tick: the preview cue is not the practice). 10s with no input
+            // — input and the turn ending cancel above — and the practice
+            // the preview announced begins.
+            if (dd > 0) {
+              s.preview = { ...s.preview, remainingMs: s.preview.remainingMs - dd };
+              if (s.preview.remainingMs <= 0) startPractice(s, effects, s.preview.id);
             }
           } else if (
             s.viewMode === 'pill' &&
@@ -333,14 +517,15 @@ window.__ModuleLoader__.load({
             now - s.lastInputAt > idleSec * 1000 &&
             s.visible &&
             !s.triggeredThisTurn &&
-            s.data !== null
+            s.data !== null &&
+            now - s.record.lastBreakEndAt >= intervalMs
           ) {
             const id = pickUnfinished(s, s.data, random);
             if (id) {
+              // Not the practice yet: a 10s preview the user may dismiss.
               s.triggeredThisTurn = true;
-              s.viewMode = 'practice';
-              s.session = { id, elapsedMs: 0, credited: false };
-              effects.push({ to: 'ui', op: 'start', id, elapsedMs: 0 });
+              s.viewMode = 'preview';
+              s.preview = { id, remainingMs: previewSec * 1000 };
             }
           }
           break;

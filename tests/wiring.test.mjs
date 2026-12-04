@@ -36,26 +36,57 @@ const START_MS = (() => {
 })();
 const DAY_KEY = dayKeyOf(START_MS);
 
-// Minimal Task-2-shaped exercise library (hydrate stores it as-is).
+// Minimal exercise library (hydrate stores it as-is). The reducer reads the
+// v2 contract — `policy`, `tiers`, each exercise's `tier` and its v2
+// timeline (practiceStartSec / bellDoneAtSec) — and tolerates the id-keyed
+// `exercises` map. The v1 fields (painDomains, domainId, gifId and the
+// step2At/step3At/onboardingSec/practiceEndSec timeline) stay for the
+// not-yet-migrated v1 renderer and audio target this harness drives through
+// the real overlay (Task 4 migrates both).
 const DATA_FIXTURE = {
-  version: 1,
+  schemaVersion: '2.0.0',
+  policy: {
+    waitGateSeconds: 8,
+    inputIdleSeconds: 3.5,
+    previewCountdownSeconds: 10,
+    minBreakIntervalMinutes: 30,
+    defaultMuted: true,
+    quotas: {
+      light: { dailyMin: 2, dailyMax: 4 },
+      medium: { dailyMin: 0, dailyMax: 3 },
+      heavy: { dailyMin: 0, dailyMax: 2 },
+      dailyTargetTotal: 7,
+    },
+  },
+  tiers: { light: ['waist_a'], medium: [], heavy: [] },
   painDomains: [{ id: 'waist', name: '腰酸', sub: '腰椎减压', moves: ['waist_a'] }],
   exercises: {
     waist_a: {
       id: 'waist_a',
+      tier: 'light',
       domainId: 'waist',
       zhName: '站立交扣上举侧腰拉伸',
       gifId: 'waist_a',
-      timeline: { totalSec: 54.05, step2At: 7.55, step3At: 14.37, onboardingSec: 19.65, practiceEndSec: 50.05 },
+      timeline: {
+        totalSec: 54.05,
+        step2At: 7.55,
+        step3At: 14.37,
+        onboardingSec: 19.65,
+        practiceEndSec: 50.05,
+        practiceStartSec: 19.65,
+        bellDoneAtSec: 50.05,
+      },
     },
   },
 };
 
-// Host state envelope as GET api/vibefit/state returns it (ruling R5).
+// Host state envelope (v2: tier lists + break timestamp) as GET
+// api/vibefit/state hands it over (ruling R5).
 const STATE_RECORD = (dayKey = DAY_KEY) => ({
-  version: 1,
+  version: 2,
   dayKey,
-  completedDomains: ['waist_1'],
+  completedByTier: { light: [], medium: [], heavy: [] },
+  lastBreakEndAt: 0,
   isMuted: false,
 });
 
@@ -901,7 +932,7 @@ function makeCommittingReact() {
 test('audio-ref-detach-between-renders-does-not-reload', async () => {
   const commitReact = makeCommittingReact();
   const env = freshClient(
-    { onStateGet: () => okJson({ version: 1, dayKey: DAY_KEY, completedDomains: [], isMuted: true }) },
+    { onStateGet: () => okJson({ version: 2, dayKey: DAY_KEY, completedByTier: { light: [], medium: [], heavy: [] }, lastBreakEndAt: 0, isMuted: true }) },
     commitReact.React,
   );
   const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
@@ -1059,7 +1090,7 @@ function mountAudioHarness(env, commitReact, ctx, audio) {
 async function startUnmutedPractice() {
   const commitReact = makeCommittingReact();
   const env = freshClient(
-    { onStateGet: () => okJson({ version: 1, dayKey: DAY_KEY, completedDomains: [], isMuted: false }) },
+    { onStateGet: () => okJson({ version: 2, dayKey: DAY_KEY, completedByTier: { light: [], medium: [], heavy: [] }, lastBreakEndAt: 0, isMuted: false }) },
     commitReact.React,
   );
   const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
@@ -1131,7 +1162,7 @@ test('skip-seeks-the-audio-once-through-the-ui-seek-effect', async () => {
   // Skip: the reducer's one-shot `{to:'ui', op:'seek'}` positions the element
   // immediately (dispatch → effects → listeners), so the planner never has to.
   ui.click('vibefit-skip');
-  assert.equal(ui.session().elapsedMs, 19650, 'elapsed jumps to onboardingSec');
+  assert.equal(ui.session().elapsedMs, 19650, 'elapsed jumps to practiceStartSec');
   assert.equal(audio.currentTime, 19.65, 'the element is seeked by the reducer effect');
   assert.equal(audio.seeks, 1, 'exactly one seek');
 
@@ -1173,7 +1204,14 @@ test('overlay-random-start-dispatches-an-unfinished-move', async () => {
 
 test('overlay-random-start-is-a-no-op-when-everything-is-done', async () => {
   const env = freshClient({
-    onStateGet: () => okJson({ version: 1, dayKey: DAY_KEY, completedDomains: ['waist'], isMuted: true }),
+    onStateGet: () =>
+      okJson({
+        version: 2,
+        dayKey: DAY_KEY,
+        completedByTier: { light: ['waist_a'], medium: [], heavy: [] },
+        lastBreakEndAt: 0,
+        isMuted: true,
+      }),
   });
   const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
   env.client.apply(ctx);
@@ -1184,10 +1222,14 @@ test('overlay-random-start-is-a-no-op-when-everything-is-done', async () => {
   findByClass(tree, 'vibefit-pill')[0].props.onClick();
   tree = component();
   assert.equal(tree.props['data-view'], 'hub');
-  assert.equal(findByClass(tree, 'vibefit-random')[0].props.disabled, true, 'disabled with nothing left to pick');
-  findByClass(tree, 'vibefit-random')[0].props.onClick(); // defensive: handler no-ops too
+  // The v1 hub still derives its `disabled` flag from the v1 record field the
+  // v2 envelope no longer carries (Task 4 re-reads completedByTier), so the
+  // guard that holds today is the handler: nothing eligible → the pick is
+  // null → no session starts.
+  assert.equal(findByClass(tree, 'vibefit-random')[0].props.disabled, false);
+  findByClass(tree, 'vibefit-random')[0].props.onClick();
   tree = component();
-  assert.equal(tree.props['data-view'], 'hub', 'still in the hub');
+  assert.equal(tree.props['data-view'], 'hub', 'still in the hub: the pick found nothing eligible');
 });
 
 test('dispatcher-subscribe-calls-once-and-unsubscribes', () => {

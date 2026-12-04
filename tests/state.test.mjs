@@ -14,11 +14,29 @@ const d = (y, mo, day, h = 12) => new Date(y, mo - 1, day, h, 0, 0, 0);
 
 const DAY = '2026-12-02';
 const NOW = d(2026, 12, 2, 15);
+const NOW_MS = NOW.getTime();
+
+const tiers = (light = [], medium = [], heavy = []) => ({
+  light: [...light],
+  medium: [...medium],
+  heavy: [...heavy],
+});
+
+// The v2 envelope as the plugin client PUTs it.
 const VALID = {
+  version: 2,
+  dayKey: DAY,
+  completedByTier: tiers(),
+  lastBreakEndAt: 0,
+  isMuted: true,
+};
+
+// A v1 envelope left behind by the previous install.
+const LEGACY_V1 = {
   version: 1,
   dayKey: DAY,
-  completedDomains: [],
-  isMuted: true,
+  completedDomains: ['waist', 'finger'],
+  isMuted: false,
 };
 
 test('daykey-normalize', () => {
@@ -31,44 +49,143 @@ test('daykey-normalize', () => {
 
 test('state-for-today-same-day', () => {
   const record = {
-    version: 1,
+    version: 2,
     dayKey: DAY,
-    completedDomains: ['waist', 'finger'],
+    completedByTier: tiers(['walk_break'], ['chin_tuck'], []),
+    lastBreakEndAt: NOW_MS - 5 * 60_000,
     isMuted: false,
   };
   assert.deepEqual(state.stateForToday(record, NOW), {
     dayKey: DAY,
-    completedDomains: ['waist', 'finger'],
+    completedByTier: tiers(['walk_break'], ['chin_tuck'], []),
+    lastBreakEndAt: NOW_MS - 5 * 60_000,
     isMuted: false,
   });
+  // The view owns its lists: a caller may mutate them freely.
+  const view = state.stateForToday(record, NOW);
+  view.completedByTier.light.push('gaze_blink');
+  assert.deepEqual(record.completedByTier.light, ['walk_break'], 'the stored list is not aliased');
 });
 
-test('state-for-today-day-changed-resets', () => {
+test('state-for-today-day-changed-resets-tiers-keeps-break-timestamp', () => {
   const record = {
-    version: 1,
+    version: 2,
     dayKey: '2026-12-01',
-    completedDomains: ['waist'],
+    completedByTier: tiers(['walk_break'], ['chin_tuck'], ['neck_side_stretch']),
+    lastBreakEndAt: NOW_MS - 10 * 60_000,
     isMuted: false,
   };
-  assert.deepEqual(state.stateForToday(record, d(2026, 12, 2, 9)), {
-    dayKey: '2026-12-02',
-    completedDomains: [],
+  // The tier quota belongs to its day; the break timestamp does not — a
+  // break at 23:55 still counts at 00:05 (the 30-minute interval rolls on).
+  assert.deepEqual(state.stateForToday(record, d(2026, 12, 2, 0, 5)), {
+    dayKey: DAY,
+    completedByTier: tiers(),
+    lastBreakEndAt: NOW_MS - 10 * 60_000,
     isMuted: false,
   });
 });
 
-test('validate-accepts-empty-domain-list', () => {
-  assert.deepEqual(state.validateStateRecord(VALID), []);
-  assert.deepEqual(state.validateStateRecord(state.EMPTY_RECORD), []);
+test('state-for-today-tolerates-legacy-v1-record', () => {
+  // A v1 file on disk is read without an error: its domains are ignored and
+  // nothing is mapped into the tier lists; the mute preference survives.
+  assert.deepEqual(state.stateForToday(LEGACY_V1, NOW), {
+    dayKey: DAY,
+    completedByTier: tiers(),
+    lastBreakEndAt: 0,
+    isMuted: false,
+  });
+  assert.deepEqual(
+    state.stateForToday({ ...LEGACY_V1, dayKey: '2026-12-01' }, NOW),
+    { dayKey: DAY, completedByTier: tiers(), lastBreakEndAt: 0, isMuted: false },
+    'a stale v1 day reads the same',
+  );
+  // Neither version nor the legacy field leak into the view.
+  const view = state.stateForToday(LEGACY_V1, NOW);
+  assert.equal('version' in view, false);
+  assert.equal('completedDomains' in view, false);
 });
 
-test('validate-rejects-unknown-domain', () => {
-  const errors = state.validateStateRecord({
-    ...VALID,
-    completedDomains: ['waist', 'knees'],
-  });
-  assert.equal(errors.length, 1);
-  assert.match(errors[0], /completedDomains/);
+test('state-for-today-tolerates-unusable-records', () => {
+  // Whatever a damaged state.json parses to, the GET still answers a v2 view.
+  const expected = { dayKey: DAY, completedByTier: tiers(), lastBreakEndAt: 0, isMuted: true };
+  for (const junk of [null, undefined, 3, 'x', [], true]) {
+    assert.deepEqual(state.stateForToday(junk, NOW), expected, `record ${JSON.stringify(junk) ?? String(junk)}`);
+  }
+  // Malformed members are dropped member by member, not fatal.
+  assert.deepEqual(
+    state.stateForToday(
+      {
+        dayKey: DAY,
+        completedByTier: { light: ['walk_break', 7, null], medium: 'nope', heavy: ['neck_side_stretch'] },
+        lastBreakEndAt: Number.NaN,
+        isMuted: 'no',
+      },
+      NOW,
+    ),
+    { dayKey: DAY, completedByTier: tiers(['walk_break'], [], ['neck_side_stretch']), lastBreakEndAt: 0, isMuted: true },
+  );
+});
+
+test('validate-accepts-empty-and-populated-v2', () => {
+  assert.deepEqual(state.validateStateRecord(VALID), []);
+  assert.deepEqual(state.validateStateRecord(state.EMPTY_RECORD), []);
+  assert.deepEqual(
+    state.validateStateRecord({
+      version: 2,
+      dayKey: DAY,
+      completedByTier: tiers(['walk_break', 'gaze_blink'], ['chin_tuck'], ['neck_side_stretch']),
+      lastBreakEndAt: 1764666000000,
+      isMuted: false,
+    }),
+    [],
+  );
+});
+
+test('validate-rejects-legacy-v1-envelope', () => {
+  // Reading a v1 file is tolerated, writing one back is not: the PUT gate
+  // wants a v2 envelope.
+  const errors = state.validateStateRecord(LEGACY_V1);
+  assert.ok(errors.length >= 2, `version and completedByTier are both flagged (${errors.join('; ')})`);
+  assert.match(errors.join(' '), /version must be 2/);
+  assert.match(errors.join(' '), /completedByTier/);
+  assert.doesNotMatch(errors.join(' '), /completedDomains/, 'the legacy field is ignored, not reported');
+});
+
+test('validate-rejects-malformed-completed-by-tier', () => {
+  const withTiers = (completedByTier) => state.validateStateRecord({ ...VALID, completedByTier });
+  const cases = {
+    'not an object': undefined,
+    'an array': [],
+    'a string': 'light',
+    'missing tier': { light: [], medium: [] },
+    'tier not an array': { light: [], medium: 'chin_tuck', heavy: [] },
+    'non-string id': tiers(['walk_break', 7]),
+    'empty id': tiers(['']),
+    'unknown charset': tiers(['Neck Side Stretch']),
+    'path-like id': tiers(['../x']),
+    'duplicate id in a tier': tiers(['walk_break', 'walk_break']),
+    'id under two tiers': tiers(['walk_break'], ['walk_break']),
+  };
+  for (const [label, completedByTier] of Object.entries(cases)) {
+    const errors = withTiers(completedByTier);
+    assert.equal(errors.length, 1, `${label} → exactly one error (${errors.join('; ')})`);
+    assert.match(errors[0], /completedByTier/, label);
+  }
+});
+
+test('validate-rejects-bad-last-break-end-at', () => {
+  for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY, '1764666000000', null, undefined]) {
+    const errors = state.validateStateRecord({ ...VALID, lastBreakEndAt: bad });
+    assert.equal(errors.length, 1, `${String(bad)} → exactly one error (${errors.join('; ')})`);
+    assert.match(errors[0], /lastBreakEndAt/);
+  }
+  assert.deepEqual(state.validateStateRecord({ ...VALID, lastBreakEndAt: 0 }), [], '0 = no break yet');
+});
+
+test('validate-rejects-bad-day-key-and-version', () => {
+  assert.match(state.validateStateRecord({ ...VALID, dayKey: '2026-12-2' }).join(' '), /dayKey/);
+  assert.match(state.validateStateRecord({ ...VALID, version: 3 }).join(' '), /version must be 2/);
+  assert.deepEqual(state.validateStateRecord('nope'), ['state must be an object']);
 });
 
 test('validate-rejects-non-bool-muted', () => {
@@ -78,25 +195,30 @@ test('validate-rejects-non-bool-muted', () => {
 });
 
 test('put-ok-whitelist-only', () => {
-  const result = state.applyPutState(
-    { ...VALID },
-    {
-      completedDomains: ['waist'],
-      isMuted: false,
-      dayKey: DAY,
-      version: 999,
-      note: 'not a whitelisted field',
-    },
-    NOW,
-  );
+  const body = {
+    completedByTier: tiers(['walk_break']),
+    lastBreakEndAt: NOW_MS - 1000,
+    isMuted: false,
+    dayKey: DAY,
+    version: 999,
+    completedDomains: ['waist'],
+    note: 'not a whitelisted field',
+  };
+  const result = state.applyPutState({ ...VALID }, body, NOW);
   assert.deepEqual(result, {
     ok: true,
-    record: { version: 1, dayKey: DAY, completedDomains: ['waist'], isMuted: false },
+    record: {
+      version: 2,
+      dayKey: DAY,
+      completedByTier: tiers(['walk_break']),
+      lastBreakEndAt: NOW_MS - 1000,
+      isMuted: false,
+    },
   });
 });
 
 test('put-rejects-oversize', () => {
-  const body = { completedDomains: new Array(3000).fill('shoulder') };
+  const body = { completedByTier: tiers(new Array(3000).fill('neck_side_stretch')) };
   assert.ok(
     JSON.stringify({ ...VALID, ...body }).length > state.STATE_BYTES_MAX,
     'fixture really exceeds the byte cap',
@@ -108,25 +230,92 @@ test('put-rejects-oversize', () => {
 test('put-rejects-invalid', () => {
   const result = state.applyPutState(
     { ...VALID },
-    { completedDomains: ['waist', 'waist', 7] },
+    { completedByTier: tiers(['walk_break', 'walk_break', 7]) },
     NOW,
   );
   assert.equal(result.ok, false);
   assert.equal(result.code, 'invalid');
   assert.ok(Array.isArray(result.errors) && result.errors.length > 0, 'errors is non-empty array');
-  assert.match(result.errors.join(' '), /completedDomains/);
+  assert.match(result.errors.join(' '), /completedByTier/);
+  // A bad body never becomes the returned record.
+  assert.equal('record' in result, false);
+});
+
+test('put-rejects-non-object-body', () => {
+  for (const body of [null, [], 'x', 7]) {
+    assert.deepEqual(state.applyPutState({ ...VALID }, body, NOW), {
+      ok: false,
+      code: 'invalid',
+      errors: ['body must be an object'],
+    });
+  }
 });
 
 test('put-stamps-today-when-daykey-absent', () => {
-  const result = state.applyPutState(
-    { ...VALID, dayKey: '2026-12-01', completedDomains: ['leg'] },
-    { isMuted: false },
-    NOW,
-  );
+  const stored = {
+    ...VALID,
+    dayKey: '2026-12-01',
+    completedByTier: tiers(['calf_raise']),
+    lastBreakEndAt: NOW_MS - 60_000,
+  };
+  const result = state.applyPutState(stored, { isMuted: false }, NOW);
   assert.deepEqual(result, {
     ok: true,
-    record: { version: 1, dayKey: DAY, completedDomains: ['leg'], isMuted: false },
+    record: {
+      version: 2,
+      dayKey: DAY,
+      completedByTier: tiers(['calf_raise']),
+      lastBreakEndAt: NOW_MS - 60_000,
+      isMuted: false,
+    },
   });
+});
+
+test('put-upgrades-legacy-v1-stored-record', () => {
+  // First write after the upgrade: the v1 file on disk has no tier lists and
+  // no timestamp — the candidate is a fresh v2 envelope (domains ignored),
+  // and the stored version (1) never leaks into it.
+  const result = state.applyPutState(LEGACY_V1, { isMuted: false }, NOW);
+  assert.deepEqual(result, {
+    ok: true,
+    record: { version: 2, dayKey: DAY, completedByTier: tiers(), lastBreakEndAt: 0, isMuted: false },
+  });
+  const full = state.applyPutState(
+    { ...LEGACY_V1, version: 999 },
+    { completedByTier: tiers(['walk_break']), lastBreakEndAt: NOW_MS },
+    NOW,
+  );
+  assert.equal(full.ok, true);
+  assert.equal(full.record.version, 2, 'the PUT always writes v2, whatever was stored');
+  assert.deepEqual(full.record.completedByTier, tiers(['walk_break']));
+});
+
+test('put-tolerates-legacy-v1-body', () => {
+  // An old client (still loaded in a tab) PUTs a v1 body: completedDomains
+  // is ignored and the v2 fields it does not know are kept from storage.
+  const stored = {
+    ...VALID,
+    completedByTier: tiers(['walk_break'], ['chin_tuck']),
+    lastBreakEndAt: NOW_MS - 60_000,
+  };
+  const result = state.applyPutState(stored, { ...LEGACY_V1, completedDomains: ['waist', 'leg'] }, NOW);
+  assert.deepEqual(result, {
+    ok: true,
+    record: {
+      version: 2,
+      dayKey: DAY,
+      completedByTier: tiers(['walk_break'], ['chin_tuck']),
+      lastBreakEndAt: NOW_MS - 60_000,
+      isMuted: false,
+    },
+  });
+});
+
+test('put-rejects-stamp-from-body-when-invalid', () => {
+  const result = state.applyPutState({ ...VALID }, { lastBreakEndAt: -1 }, NOW);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'invalid');
+  assert.match(result.errors.join(' '), /lastBreakEndAt/);
 });
 
 test('sanitize-accepts-finger_2.mp3', () => {
@@ -168,11 +357,30 @@ test('resolve-vibefit-dir-falls-back-to-home-dsh', () => {
 
 test('constants-verbatim', () => {
   assert.equal(state.STATE_BYTES_MAX, 16384);
-  assert.deepEqual(state.DOMAIN_IDS, ['waist', 'shoulder', 'finger', 'leg', 'eye']);
+  assert.equal(state.STATE_VERSION, 2);
+  assert.deepEqual(state.TIER_IDS, ['light', 'medium', 'heavy']);
   assert.deepEqual(state.EMPTY_RECORD, {
-    version: 1,
+    version: 2,
     dayKey: '',
-    completedDomains: [],
+    completedByTier: { light: [], medium: [], heavy: [] },
+    lastBreakEndAt: 0,
     isMuted: true,
   });
+  assert.equal(Object.isFrozen(state.EMPTY_RECORD), true, 'the shared default is frozen');
+  assert.equal(Object.isFrozen(state.EMPTY_RECORD.completedByTier), true, '…deeply');
+  assert.equal(Object.isFrozen(state.EMPTY_RECORD.completedByTier.light), true, '…to the lists');
+});
+
+test('empty-record-is-fresh-and-deep', () => {
+  const a = state.emptyRecord();
+  const b = state.emptyRecord();
+  assert.deepEqual(a, state.EMPTY_RECORD, 'same shape as the shared default');
+  assert.equal(Object.isFrozen(a), false, 'a caller may fill it in');
+  assert.notEqual(a, b);
+  assert.notEqual(a.completedByTier, b.completedByTier);
+  a.completedByTier.light.push('walk_break');
+  a.isMuted = false;
+  assert.deepEqual(b.completedByTier.light, [], 'instances share nothing');
+  assert.deepEqual(state.EMPTY_RECORD.completedByTier.light, [], 'nor with the shared default');
+  assert.deepEqual(state.validateStateRecord(a), [], 'and it validates as-is');
 });

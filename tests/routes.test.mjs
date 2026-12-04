@@ -352,21 +352,49 @@ test('gif-unknown-404', async (t) => {
 
 // --- /api/vibefit/state connection.fetch handler ---
 
+// The daily view as GET answers it (v2 envelope: tier lists + break stamp).
+const TIERS = (light = [], medium = [], heavy = []) => ({ light: [...light], medium: [...medium], heavy: [...heavy] });
+const STATE_VIEW = (extra = {}) => ({
+  dayKey: DAY,
+  completedByTier: TIERS(),
+  lastBreakEndAt: 0,
+  isMuted: true,
+  ...extra,
+});
+
 test('state-get-default', async (t) => {
   const { handler } = await makeStateHandler(t, 'sget');
   const res = await handler(req(STATE_URL));
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'application/json');
-  assert.deepEqual(await res.json(), { dayKey: DAY, completedDomains: [], isMuted: true });
+  assert.deepEqual(await res.json(), STATE_VIEW());
+});
+
+test('state-get-tolerates-legacy-v1-state-file', async (t) => {
+  // A v1 state.json left by the previous install still answers a v2 view:
+  // its domains are ignored (nothing is mapped), the mute preference survives.
+  const { handler, statePath } = await makeStateHandler(t, 'slegacy');
+  await fsp.writeFile(
+    statePath,
+    JSON.stringify({ version: 1, dayKey: DAY, completedDomains: ['waist', 'leg'], isMuted: false }),
+  );
+  const res = await handler(req(STATE_URL));
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), STATE_VIEW({ isMuted: false }));
 });
 
 test('state-put-then-get-roundtrip', async (t) => {
   const { handler, dir, statePath } = await makeStateHandler(t, 'srt');
+  const stamp = NOW.getTime() - 12 * 60_000;
   const putRes = await handler(
     req(STATE_URL, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ isMuted: false, completedDomains: ['waist'] }),
+      body: JSON.stringify({
+        isMuted: false,
+        completedByTier: TIERS(['walk_break'], ['chin_tuck'], []),
+        lastBreakEndAt: stamp,
+      }),
     }),
   );
   assert.equal(putRes.status, 204);
@@ -375,16 +403,18 @@ test('state-put-then-get-roundtrip', async (t) => {
   assert.equal(getRes.status, 200);
   assert.deepEqual(await getRes.json(), {
     dayKey: DAY,
-    completedDomains: ['waist'],
+    completedByTier: TIERS(['walk_break'], ['chin_tuck'], []),
+    lastBreakEndAt: stamp,
     isMuted: false,
   });
 
   // The envelope was persisted atomically: exactly state.json, no temp residue.
   const saved = JSON.parse(await fsp.readFile(statePath, 'utf8'));
   assert.deepEqual(saved, {
-    version: 1,
+    version: 2,
     dayKey: DAY,
-    completedDomains: ['waist'],
+    completedByTier: TIERS(['walk_break'], ['chin_tuck'], []),
+    lastBreakEndAt: stamp,
     isMuted: false,
   });
   assert.deepEqual(await listDir(dir), ['state.json']);
@@ -392,7 +422,7 @@ test('state-put-then-get-roundtrip', async (t) => {
 
 test('state-put-oversize-413', async (t) => {
   const { handler, dir } = await makeStateHandler(t, 'sover');
-  const body = JSON.stringify({ completedDomains: new Array(3000).fill('shoulder') });
+  const body = JSON.stringify({ completedByTier: TIERS(new Array(3000).fill('neck_side_stretch')) });
   const res = await handler(
     req(STATE_URL, {
       method: 'PUT',
@@ -410,7 +440,7 @@ test('state-put-invalid-400', async (t) => {
     req(STATE_URL, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ completedDomains: ['waist', 'waist', 7] }),
+      body: JSON.stringify({ completedByTier: TIERS(['walk_break', 'walk_break', 7]) }),
     }),
   );
   assert.equal(res.status, 400);
