@@ -151,6 +151,17 @@ test('resolve-gif-spec-prefers-data-owned-whitelists', () => {
     [],
     'a visual.gif that is not a .gif is not a route key',
   );
+  // Keys are case-sensitive: on a case-insensitive filesystem Shoulder_1 and
+  // shoulder_1 would share one cache file, so a case-variant basename is no key.
+  assert.deepEqual(
+    gifs.listGifIds({
+      exercises: [
+        { id: 'c', visual: { type: 'gif', gif: 'assets/gifs/Shoulder_1.gif', jsdelivrEndpoint: '/x', exactMatch: 'y' } },
+      ],
+    }),
+    [],
+    'a case-variant basename is not a route key',
+  );
   assert.deepEqual(gifs.listGifIds(undefined), []);
   assert.equal(gifs.resolveGifSpec('shoulder_1', undefined), null);
 });

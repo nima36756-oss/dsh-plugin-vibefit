@@ -72,7 +72,7 @@
       "evidence": {
         "grade": "moderate",
         "label": "中",
-        "summary": "餐后与久坐间歇轻度走动显著降低血糖 iAUC (−11.8%) 与收缩压 (−5.2 mmHg)",
+        "summary": "餐后与久坐间歇短时走动显著降低血糖 iAUC (−11.8%) 与收缩压 (−5.2 mmHg)",
         "citations": [
           "Duran et al., 2023",
           "Dunstan et al., 2012"
@@ -84,7 +84,6 @@
         "gif": null,
         "svg": null
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -149,7 +148,6 @@
         "svg": null,
         "blinkIntervalSec": 10
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -216,7 +214,6 @@
         "gif": null,
         "svg": "visuals/chin_tuck.svg"
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -396,7 +393,6 @@
         "gif": null,
         "svg": "visuals/scapula_squeeze.svg"
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -579,7 +575,6 @@
         "inhaleSec": 4,
         "exhaleSec": 6
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -712,7 +707,6 @@
         "gif": null,
         "svg": null
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -785,7 +779,6 @@
         "exactMatch": "side push neck stretch",
         "peakFrameHint": 0.5
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -903,7 +896,6 @@
         "exactMatch": "standing lateral stretch",
         "peakFrameHint": 0.5
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -1022,7 +1014,6 @@
         "exactMatch": "upper back stretch",
         "peakFrameHint": 0.5
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -1157,7 +1148,6 @@
         "exactMatch": "side wrist pull stretch",
         "peakFrameHint": 0.5
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,
@@ -1275,7 +1265,6 @@
         "exactMatch": "bodyweight standing calf raise",
         "peakFrameHint": 0.5
       },
-      "peakFrameHint": 0.5,
       "timeline": {
         "bellStartAtSec": 0.0,
         "introStartSec": 0.5,

@@ -107,6 +107,11 @@ test('every exercise carries the Produces fields with a legal tier', () => {
     for (const field of EXERCISE_FIELDS) {
       assert.ok(field in ex, `"${ex.id}" has field "${field}"`);
     }
+    // No undocumented top-level members (R17 removed the stray top-level
+    // peakFrameHint copy; only visual.peakFrameHint remains).
+    for (const key of Object.keys(ex)) {
+      assert.ok(EXERCISE_FIELDS.includes(key), `"${ex.id}" has undocumented top-level field "${key}"`);
+    }
     assert.ok(TIERS.includes(ex.tier), `"${ex.id}" tier is one of ${TIERS} (got ${ex.tier})`);
     for (const field of ['code', 'skeleton', 'posture', 'postureLabel']) {
       assert.ok(isNonEmptyString(ex[field]), `"${ex.id}" ${field} is a non-empty string`);
@@ -187,20 +192,55 @@ test('introCues sit inside the intro window and switch cards no later than they 
   }
 });
 
+// R17: `set` and `side` are optional. The optional members the shipped data
+// actually carries, typed below so drift (a new undocumented member, or a
+// type change) fails here instead of in the client.
+const PHASE_REQUIRED = ['kind', 'startSec', 'endSec'];
+const PHASE_OPTIONAL = ['set', 'side', 'rep', 'cycle', 'promptsAtSec', 'blinkAtSec'];
+const PHASE_COUNTERS = ['set', 'rep', 'cycle'];
+const PHASE_TIMELISTS = ['promptsAtSec', 'blinkAtSec'];
+
 test('phases are seamless: first starts at practiceStartSec, last ends at bellDoneAtSec', () => {
   for (const ex of data.exercises) {
     const { practiceStartSec, bellDoneAtSec } = ex.timeline;
     assert.ok(Array.isArray(ex.phases) && ex.phases.length >= 1, `"${ex.id}" has ≥1 phase`);
+    const signature = Object.keys(ex.phases[0]).sort().join(',');
     ex.phases.forEach((phase, i) => {
       const where = `"${ex.id}" phases[${i}]`;
+      for (const key of Object.keys(phase)) {
+        assert.ok(
+          PHASE_REQUIRED.includes(key) || PHASE_OPTIONAL.includes(key),
+          `${where} field "${key}" is a documented member`,
+        );
+      }
+      assert.equal(Object.keys(phase).sort().join(','), signature, `${where} carries the same members as every other phase`);
       assert.ok(isNonEmptyString(phase.kind), `${where} kind is a non-empty string`);
       assert.ok(isFiniteNumber(phase.startSec) && isFiniteNumber(phase.endSec), `${where} bounds are numbers`);
       assert.ok(phase.startSec < phase.endSec, `${where} spans a positive interval`);
-      if (phase.side !== undefined) {
+      for (const key of PHASE_COUNTERS) {
+        if (key in phase) {
+          assert.ok(Number.isInteger(phase[key]) && phase[key] >= 1, `${where} ${key} is a positive integer`);
+        }
+      }
+      if ('side' in phase) {
         assert.ok(['left', 'right'].includes(phase.side), `${where} side is left|right`);
+      }
+      for (const key of PHASE_TIMELISTS) {
+        if (!(key in phase)) continue;
+        assert.ok(Array.isArray(phase[key]) && phase[key].length >= 1, `${where} ${key} is a non-empty array`);
+        for (const at of phase[key]) {
+          assert.ok(isFiniteNumber(at), `${where} ${key} entries are numbers`);
+          assert.ok(phase.startSec <= at && at <= phase.endSec, `${where} ${key} entries fall inside the phase`);
+        }
+        assert.deepEqual(phase[key], [...phase[key]].sort((a, b) => a - b), `${where} ${key} is ascending`);
       }
       if (i > 0) {
         assert.equal(ex.phases[i - 1].endSec, phase.startSec, `${where} starts exactly where the previous ends`);
+        for (const key of PHASE_COUNTERS) {
+          if (key in phase) {
+            assert.ok(phase[key] >= ex.phases[i - 1][key], `${where} ${key} never runs backwards`);
+          }
+        }
       }
     });
     assert.equal(ex.phases[0].startSec, practiceStartSec, `"${ex.id}" first phase starts at practiceStartSec`);
@@ -210,11 +250,38 @@ test('phases are seamless: first starts at practiceStartSec, last ends at bellDo
 
 // --- visuals ---
 
+// `gif`/`svg` are always present (null when the type does not use them); the
+// rest are optional members the shipped data carries (R17).
+const VISUAL_REQUIRED = ['type', 'gif', 'svg'];
+const VISUAL_OPTIONAL = [
+  'jsdelivrEndpoint',
+  'exactMatch',
+  'peakFrameHint',
+  'inhaleSec',
+  'exhaleSec',
+  'blinkIntervalSec',
+];
+const VISUAL_SECONDS = ['inhaleSec', 'exhaleSec', 'blinkIntervalSec'];
+
 test('visual.type is legal; gif visuals carry a basename and peakFrameHint, svg_2frame carries a path', () => {
   const gifKeys = [];
   for (const ex of data.exercises) {
     const { visual } = ex;
+    // R17: the top-level peakFrameHint copy is gone; the nested one is the
+    // only source (Task 3 consumes visual.peakFrameHint).
+    assert.ok(!('peakFrameHint' in ex), `"${ex.id}" carries no top-level peakFrameHint`);
+    for (const key of Object.keys(visual)) {
+      assert.ok(
+        VISUAL_REQUIRED.includes(key) || VISUAL_OPTIONAL.includes(key),
+        `"${ex.id}" visual.${key} is a documented member`,
+      );
+    }
     assert.ok(VISUAL_TYPES.includes(visual.type), `"${ex.id}" visual.type (got ${visual.type})`);
+    for (const key of VISUAL_SECONDS) {
+      if (key in visual) {
+        assert.ok(isFiniteNumber(visual[key]) && visual[key] > 0, `"${ex.id}" visual.${key} is a positive number`);
+      }
+    }
     if (visual.type === 'gif') {
       assert.ok(isNonEmptyString(visual.gif), `"${ex.id}" visual.gif is set`);
       assert.ok(visual.gif.endsWith('.gif'), `"${ex.id}" visual.gif is a .gif path`);
@@ -233,6 +300,13 @@ test('visual.type is legal; gif visuals carry a basename and peakFrameHint, svg_
       assert.ok(visual.svg.endsWith('.svg'), `"${ex.id}" visual.svg is an .svg path`);
     } else {
       assert.ok(visual.svg == null, `"${ex.id}" non-svg visual carries no svg path`);
+    }
+    // Breath pacing lives in the visual and must agree with the phases
+    // (compared with a tolerance: decimal timestamps do not subtract exactly).
+    if (visual.inhaleSec !== undefined || visual.exhaleSec !== undefined) {
+      const span = (kind) => ex.phases.filter((p) => p.kind === kind).map((p) => p.endSec - p.startSec);
+      for (const s of span('inhale')) assert.ok(Math.abs(s - visual.inhaleSec) < 1e-6, `"${ex.id}" inhale phases span inhaleSec`);
+      for (const s of span('exhale')) assert.ok(Math.abs(s - visual.exhaleSec) < 1e-6, `"${ex.id}" exhale phases span exhaleSec`);
     }
   }
   assert.equal(new Set(gifKeys).size, gifKeys.length, 'gif basenames are unique across exercises');
@@ -295,8 +369,10 @@ test('every svg_2frame visual ships under assets/', () => {
 });
 
 // --- 无感约束: no tier vocabulary in user-facing copy ---
+// Five surfaces (R16): uiCopy, zhName, contraindication, introCues text and
+// evidence.summary — the Hub `?` card renders the summary, so it is copy too.
 
-test('no tier words leak into uiCopy, zhName, contraindication or introCues text', () => {
+test('no tier words leak into uiCopy, zhName, contraindication, introCues text or evidence summaries', () => {
   // Non-vacuous guard: the scan must recognise every banned token first.
   for (const token of ['轻度', '中度', '重度', 'light', 'medium', 'heavy', 'HEAVY', 'Light']) {
     assert.match(token, TIER_WORD_RE);
@@ -308,6 +384,7 @@ test('no tier words leak into uiCopy, zhName, contraindication or introCues text
   for (const ex of data.exercises) {
     if (TIER_WORD_RE.test(ex.zhName)) offenders.push(`${ex.id}.zhName`);
     if (TIER_WORD_RE.test(ex.contraindication)) offenders.push(`${ex.id}.contraindication`);
+    if (TIER_WORD_RE.test(ex.evidence.summary)) offenders.push(`${ex.id}.evidence.summary`);
     ex.introCues.forEach((cue, i) => {
       if (TIER_WORD_RE.test(cue.text)) offenders.push(`${ex.id}.introCues[${i}].text`);
     });
