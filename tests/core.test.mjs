@@ -110,6 +110,11 @@ function tickTo(s, now) {
   return core.advance(s, { type: 'tick', now }, { ...OPTS_BASE, now });
 }
 
+// A tick that also reports the healthy <audio> element's position (ms).
+function tickAudio(s, now, audioMs) {
+  return core.advance(s, { type: 'tick', now, audioMs }, { ...OPTS_BASE, now });
+}
+
 const puts = (r) => r.effects.filter((e) => e.to === 'store' && e.op === 'put');
 const autoCloses = (r) => r.effects.filter((e) => e.to === 'ui' && e.op === 'auto-close');
 const starts = (r) => r.effects.filter((e) => e.to === 'ui' && e.op === 'start');
@@ -320,6 +325,66 @@ test('approval-pauses-resumes', () => {
   s = r.state;
   r = tickTo(s, T0 + 5500);
   assert.equal(r.state.session.elapsedMs, 2500, 'countdown resumes from the pause point');
+});
+
+test('tick-with-audio-ms-slaves-elapsed', () => {
+  // Live bug ("tape getting stuck"): the session clock was a pure wall clock
+  // while the audio planner compared it against the real element → constant
+  // re-seeks. A tick that carries the element position (`audioMs`) makes the
+  // element the master clock; without it nothing changes (+dt).
+  let s = makeState({ now: T0 });
+  let r = hydrate(s, T0);
+  s = r.state;
+  r = step(s, { type: 'start', id: 'waist_a' }, T0);
+  s = r.state;
+
+  r = tickAudio(s, T0 + 2000);
+  assert.equal(r.state.session.elapsedMs, 2000, 'no audioMs → the wall clock (+dt) as before');
+  s = r.state;
+
+  r = tickAudio(s, T0 + 2250, 4200);
+  assert.equal(r.state.session.elapsedMs, 4200, 'audioMs REPLACES +dt (the element is the clock)');
+  assert.equal(r.state.viewMode, 'practice');
+  assert.deepEqual(plain(r.effects), [], 'slaving emits nothing');
+  s = r.state;
+
+  // The element stalls for a second of wall time: the visual waits with it.
+  r = tickAudio(s, T0 + 3250, 4200);
+  assert.equal(r.state.session.elapsedMs, 4200, 'a stalled element freezes the countdown');
+  s = r.state;
+
+  // Element no longer healthy (muted/paused) → no audioMs → wall clock resumes.
+  r = tickAudio(s, T0 + 3500);
+  assert.equal(r.state.session.elapsedMs, 4450, 'without audioMs the wall clock takes over again');
+  s = r.state;
+
+  // Clamped to practiceEndSec, and completion fires exactly as before.
+  r = tickAudio(s, T0 + 3750, WAIST_A_END_MS + 5000);
+  assert.equal(r.state.session.elapsedMs, WAIST_A_END_MS, 'audio position is clamped to practiceEndSec');
+  assert.equal(r.state.session.credited, true);
+  assert.equal(r.state.viewMode, 'celebrating', 'completion fires on the clamped value');
+  assert.equal(autoCloses(r).length, 1, 'exactly one auto-close');
+  assert.equal(puts(r).length, 1, 'credited once');
+  s = r.state;
+
+  // celebrating keeps the frozen crossing clock: audioMs is ignored.
+  r = tickAudio(s, T0 + 4000, 1000);
+  assert.equal(r.state.session.elapsedMs, WAIST_A_END_MS, 'celebrating ignores audioMs');
+  assert.equal(r.state.viewMode, 'celebrating');
+  assert.deepEqual(plain(r.effects), []);
+});
+
+test('tick-with-invalid-audio-ms-falls-back-to-wall-clock', () => {
+  const readings = [NaN, -5, '4200', null, Infinity];
+  for (const audioMs of readings) {
+    let s = makeState({ now: T0 });
+    let r = hydrate(s, T0);
+    s = r.state;
+    r = step(s, { type: 'start', id: 'waist_a' }, T0);
+    s = r.state;
+    r = core.advance(s, { type: 'tick', now: T0 + 4000, audioMs }, { ...OPTS_BASE, now: T0 + 4000 });
+    assert.equal(r.state.session.elapsedMs, 4000, `audioMs ${String(audioMs)} is not a usable clock → +dt`);
+  }
 });
 
 test('approval-at-zero-single-credit', () => {

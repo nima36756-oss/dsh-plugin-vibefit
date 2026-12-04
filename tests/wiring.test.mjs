@@ -3,8 +3,10 @@
 // wireSession, boot, createDispatcher and apply connect the Task 6 reducer
 // (seam `__test.advance / createInitialState`) to the host: the
 // uiSession.sessionStatus observable reduced to any-running/any-pending, the
-// page input/visibility events, the 250ms tick timer, the data/state fetch
-// boot, and the shell.overlay slot registration. Every dependency is a fake
+// page input/visibility events, the 250ms tick timer (carrying the overlay
+// <audio> element's position while it is healthy: the practice's master
+// clock), the data/state fetch boot, the one-shot `skip` seek, and the
+// shell.overlay slot registration. Every dependency is a fake
 // injected through the vm sandbox — a publish-able session-status observable,
 // a fetch router that routes data/state URLs and records the call sequence,
 // a recording document, and step-able timers/clock — so nothing here touches
@@ -497,6 +499,38 @@ test('interval-ticks-250ms', () => {
   assert.equal(store.getSnapshot().lastTickAt, START_MS + 250);
 });
 
+test('tick-feeds-audio-clock-when-healthy', () => {
+  // wireSession's optional readAudioClock is sampled ONCE per tick: a number
+  // rides on the tick as `audioMs` (the reducer's master clock while the
+  // element is healthy); anything else leaves the event exactly as before.
+  const env = freshClient();
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+
+  let reading = 4200;
+  let samples = 0;
+  env.seal.wireSession(ctx, store, {
+    readAudioClock: () => {
+      samples += 1;
+      return reading;
+    },
+  });
+  const tick = env.timers.liveIntervals()[0];
+  assert.equal(tick.ms, 250, 'the tick interval is unchanged');
+
+  env.setClock(START_MS);
+  tick.fn();
+  assert.deepEqual(plain(events.at(-1)), { type: 'tick', now: START_MS, audioMs: 4200 }, 'a healthy clock rides on the tick');
+  assert.equal(samples, 1, 'the clock is read once per tick');
+
+  reading = undefined; // element muted / paused / buffering
+  env.setClock(START_MS + 250);
+  tick.fn();
+  assert.deepEqual(plain(events.at(-1)), { type: 'tick', now: START_MS + 250 }, 'no audioMs key without a healthy clock');
+  assert.equal(samples, 2);
+});
+
 test('boot-fetches-data-and-state', async () => {
   const env = freshClient();
   const ctx = makeCtx({ sessionStatus: null });
@@ -826,6 +860,7 @@ function makeCommittingReact() {
   const slots = [];
   const effects = [];
   let cursor = 0;
+  let latestSnapshot = null;
   const React = {
     createElement(type, props, ...children) {
       const merged = { ...(props === undefined ? {} : props) };
@@ -833,6 +868,7 @@ function makeCommittingReact() {
       return { type, props: merged };
     },
     useSyncExternalStore(_subscribe, getSnapshot) {
+      latestSnapshot = getSnapshot; // lets a test read the store the component renders from
       return getSnapshot();
     },
     useEffect(fn) {
@@ -851,6 +887,7 @@ function makeCommittingReact() {
   };
   return {
     React,
+    snapshot: () => (latestSnapshot ? latestSnapshot() : null),
     beginRender() {
       cursor = 0;
       effects.length = 0;
@@ -935,6 +972,179 @@ test('audio-ref-detach-between-renders-does-not-reload', async () => {
   assert.equal(audio.detaches, 0, 'ref callback identity is stable across renders, so React never detaches');
   assert.ok(audio.plays <= 2, `at most the initial start (+ one unmute); got ${audio.plays}`);
   assert.equal(audio.paused, false, 'the track is still running');
+});
+
+// ── master-clock harness: a mounted overlay with a controllable <audio> ──
+
+// Real-ish <audio> whose position only moves when the test says so. `currentTime`
+// is an accessor so a host-side seek is COUNTED (`seeks`) — the property the
+// live stutter was made of.
+function makeFakeAudio() {
+  let time = 0;
+  return {
+    src: '',
+    muted: false,
+    loop: true,
+    paused: true,
+    readyState: 4,
+    ended: false,
+    loads: 0,
+    plays: 0,
+    seeks: 0,
+    get currentTime() {
+      return time;
+    },
+    set currentTime(value) {
+      this.seeks += 1;
+      time = Number(value) || 0;
+    },
+    load() {
+      this.loads += 1;
+      this.paused = true;
+      time = 0;
+    },
+    play() {
+      this.plays += 1;
+      this.paused = false;
+      return Promise.resolve();
+    },
+    pause() {
+      this.paused = true;
+    },
+    advance(sec) {
+      if (!this.paused) time += sec;
+    },
+  };
+}
+
+// Mount the registered overlay with React-18 commit order (render → refs →
+// passive effects), attach the fake element through the stable ref, and
+// expose the store snapshot the component renders from.
+function mountAudioHarness(env, commitReact, ctx, audio) {
+  const component = ctx.slots.registrations[0].component;
+  let committedRef = null;
+  let tree = null;
+  const render = () => {
+    commitReact.beginRender();
+    tree = component();
+    const ref = findByType(tree, 'audio')[0]?.props.ref ?? null;
+    if (committedRef && committedRef !== ref) committedRef(null);
+    if (ref && ref !== committedRef) ref(audio);
+    committedRef = ref;
+    commitReact.commit();
+    return tree;
+  };
+  const click = (className) => {
+    const node = findByClass(tree, className)[0];
+    assert.ok(node, `.${className} is rendered`);
+    node.props.onClick();
+  };
+  const session = () => commitReact.snapshot()?.session ?? null;
+  return {
+    render,
+    click,
+    session,
+    viewMode: () => commitReact.snapshot()?.viewMode,
+    // One 250ms wall-clock tick; the element moves by `audioSec` first.
+    step(audioSec) {
+      env.setClock(env.clockState.now + 250);
+      audio.advance(audioSec);
+      env.timers.liveIntervals()[0].fn();
+      return render();
+    },
+  };
+}
+
+// Unmuted overlay taken from the pill into a running practice.
+async function startUnmutedPractice() {
+  const commitReact = makeCommittingReact();
+  const env = freshClient(
+    { onStateGet: () => okJson({ version: 1, dayKey: DAY_KEY, completedDomains: [], isMuted: false }) },
+    commitReact.React,
+  );
+  const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+  env.client.apply(ctx);
+  await settle(); // library hydrated
+  const audio = makeFakeAudio();
+  const ui = mountAudioHarness(env, commitReact, ctx, audio);
+  ui.render();
+  assert.equal(ui.viewMode(), 'pill');
+  ui.click('vibefit-pill');
+  ui.render();
+  ui.click('vibefit-move');
+  ui.render();
+  assert.equal(ui.viewMode(), 'practice');
+  assert.equal(audio.loads, 1, 'the track loaded once');
+  assert.equal(audio.plays, 1, 'and started once (unmuted)');
+  assert.equal(audio.seeks, 0);
+  return { env, audio, ui };
+}
+
+test('overlay-practice-clock-follows-healthy-audio', async () => {
+  const { audio, ui } = await startUnmutedPractice();
+
+  // The element runs at half speed for 1s of wall clock: the session clock IS
+  // the element clock — no seek, no extra play, nothing emitted at all.
+  for (let i = 0; i < 4; i++) ui.step(0.125);
+  assert.equal(ui.session().elapsedMs, 500, 'slaved to the element position (4 × 0.125s), not the wall clock (1s)');
+  assert.equal(audio.seeks, 0, 'a running element is never re-seeked');
+  assert.equal(audio.plays, 1, 'nor re-started');
+
+  // The element buffers (readyState < 2): the wall clock takes over.
+  audio.readyState = 1;
+  ui.step(0);
+  assert.equal(ui.session().elapsedMs, 750, 'no healthy audio → +250ms of wall clock');
+
+  // Healthy again and 0.25s behind: inside the 1.2s sanity window, so the
+  // visuals snap back to what the user actually hears.
+  audio.readyState = 4;
+  ui.step(0);
+  assert.equal(ui.session().elapsedMs, 500, 'back in sync with the audible position');
+
+  // An element far away from the session clock (> 1.2s ahead) is not trusted:
+  // the wall clock keeps running and the planner does NOT yank it back.
+  audio.advance(5);
+  ui.step(0);
+  assert.equal(ui.session().elapsedMs, 750, 'outside the sanity window → wall clock');
+  assert.equal(audio.seeks, 0, 'never seeked back in steady state');
+
+  // Muting hands the clock to the wall clock too (the element is inaudible),
+  // while the muted element itself keeps running untouched.
+  ui.click('vibefit-mute');
+  ui.render();
+  assert.equal(audio.muted, true);
+  ui.step(0.25);
+  assert.equal(ui.session().elapsedMs, 1000, 'muted → +250ms of wall clock');
+  assert.equal(audio.paused, false, 'the muted element keeps running (continuous mute)');
+  assert.equal(audio.seeks, 0);
+});
+
+test('skip-seeks-the-audio-once-through-the-ui-seek-effect', async () => {
+  const { audio, ui } = await startUnmutedPractice();
+
+  // 3s into the onboarding, in sync.
+  for (let i = 0; i < 12; i++) ui.step(0.25);
+  assert.equal(ui.session().elapsedMs, 3000);
+  assert.equal(audio.currentTime, 3);
+  assert.equal(audio.seeks, 0);
+
+  // Skip: the reducer's one-shot `{to:'ui', op:'seek'}` positions the element
+  // immediately (dispatch → effects → listeners), so the planner never has to.
+  ui.click('vibefit-skip');
+  assert.equal(ui.session().elapsedMs, 19650, 'elapsed jumps to onboardingSec');
+  assert.equal(audio.currentTime, 19.65, 'the element is seeked by the reducer effect');
+  assert.equal(audio.seeks, 1, 'exactly one seek');
+
+  // The re-render right after adds nothing: no second seek, no reload, no play.
+  ui.render();
+  assert.equal(audio.seeks, 1, 'the planner adds no second seek');
+  assert.equal(audio.loads, 1, 'skip never reloads the source');
+  assert.equal(audio.plays, 1, 'the running element is not restarted');
+
+  // And the visual clock keeps following the element from its new position.
+  ui.step(0.25);
+  assert.ok(Math.abs(ui.session().elapsedMs - 19900) < 1e-6, `slaved after the skip; got ${ui.session().elapsedMs}`);
+  assert.equal(audio.seeks, 1, 'still exactly one seek (the view is past onboarding: no skip button, no rewind)');
 });
 
 test('overlay-random-start-dispatches-an-unfinished-move', async () => {

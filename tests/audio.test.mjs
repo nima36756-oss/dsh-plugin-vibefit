@@ -6,11 +6,17 @@
 // `setMuted` (never `pause`), while muted the element keeps playing and no
 // positional command is produced, unmuting across a drift threshold seeks +
 // plays, and the same src is never re-loaded.
+//
+// Steady state NEVER seeks (live bug "sounds like a tape getting stuck"): the
+// reducer's wall clock and the real element clock diverge constantly, so a
+// per-tick drift re-seek stuttered the track. The only positional command is
+// the one-shot unmute correction; otherwise the VISUAL clock is slaved to a
+// healthy element through `readAudioClockMs` → reducer tick `audioMs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadClient } from './helpers/load-client.mjs';
 
-const { planAudioCommands, audioTarget } = loadClient();
+const { planAudioCommands, audioTarget, readAudioClockMs } = loadClient();
 
 const SRC = 'vibefit-assets/audio/waist_1.mp3';
 
@@ -64,14 +70,92 @@ test('unmute-seeks-on-drift', () => {
   assert.deepEqual(plain(cmds), [{ setMuted: false }, { seek: 4200 }, 'play']);
 });
 
-test('skip-seeks-not-restarts', () => {
-  // Skip jumps elapsed forward (19.65s): a seek, never a source reload.
+test('steady-state-never-seeks', () => {
+  // Root cause of the live report: every 250ms tick compared the reducer's
+  // wall clock with the element clock and re-seeked on drift > 0.22s — i.e.
+  // nearly every tick. An unmuted, already running element is left alone no
+  // matter how far the two clocks are apart (either direction).
+  for (const driftSec of [0.5, 2, 10]) {
+    const elementBehind = planAudioCommands(
+      { src: SRC, muted: false, paused: false, currentTime: 5 },
+      { src: SRC, elapsedMs: (5 + driftSec) * 1000, isMuted: false, playing: true },
+    );
+    assert.deepEqual(plain(elementBehind), [], `element ${driftSec}s behind: no seek, no play`);
+
+    const elementAhead = planAudioCommands(
+      { src: SRC, muted: false, paused: false, currentTime: 5 + driftSec },
+      { src: SRC, elapsedMs: 5000, isMuted: false, playing: true },
+    );
+    assert.deepEqual(plain(elementAhead), [], `element ${driftSec}s ahead: no seek-back`);
+  }
+});
+
+test('unmute-drift-seeks-once', () => {
+  const next = { src: SRC, elapsedMs: 4200, isMuted: false, playing: true };
+
+  // Muted → unmuted with the element 0.5s behind: exactly one correction.
+  const first = planAudioCommands({ src: SRC, muted: true, paused: false, currentTime: 3.7 }, next);
+  assert.deepEqual(plain(first), [{ setMuted: false }, { seek: 4200 }, 'play']);
+  assert.equal(ops(first).filter((op) => op === 'seek').length, 1, 'exactly one seek');
+
+  // Next plan with the element still unmuted and still 0.5s behind (e.g. the
+  // seek has not landed yet): NO second seek — steady state never re-seeks,
+  // the visual clock follows the element instead.
+  const again = planAudioCommands({ src: SRC, muted: false, paused: false, currentTime: 3.7 }, next);
+  assert.deepEqual(plain(again), []);
+});
+
+test('unmuted-source-swap-loads-and-starts-without-seek', () => {
+  // A running element whose source changes: load() leaves it paused, so the
+  // new src is loaded AND started in the same batch — and no positional
+  // command rides along (the start position of a fresh load is 0 anyway).
   const cmds = planAudioCommands(
-    { src: SRC, muted: false, paused: false, currentTime: 2.3 },
+    { src: 'vibefit-assets/audio/waist_1.mp3', muted: false, paused: false, currentTime: 20 },
+    { src: 'vibefit-assets/audio/leg_1.mp3', elapsedMs: 0, isMuted: false, playing: true },
+  );
+  assert.deepEqual(plain(cmds), ['load', { setLoop: false }, 'play']);
+});
+
+test('skip-never-restarts-or-re-seeks-the-source', () => {
+  // Skip is a ONE-SHOT jump: the reducer emits `{to:'ui', op:'seek'}` and the
+  // host positions the element once (wiring:
+  // skip-seeks-the-audio-once-through-the-ui-seek-effect). By the time the
+  // planner runs the element already sits at onboardingSec, so the plan is
+  // empty — never a source reload, never a second seek.
+  const cmds = planAudioCommands(
+    { src: SRC, muted: false, paused: false, currentTime: 19.65 },
     { src: SRC, elapsedMs: 19650, isMuted: false, playing: true },
   );
   assert.ok(!cmds.includes('load'), 'skip must not reload the source');
-  assert.deepEqual(plain(cmds), [{ seek: 19650 }, 'play']);
+  assert.deepEqual(plain(cmds), []);
+});
+
+test('audio-clock-is-read-only-while-healthy-and-in-window', () => {
+  // The element clock drives the practice visuals only while the element is
+  // actually producing sound for the user; anything else hands the clock
+  // back to the reducer's wall clock (+dt).
+  assert.equal(typeof readAudioClockMs, 'function', 'readAudioClockMs is exposed on __test');
+  const healthy = { muted: false, paused: false, ended: false, readyState: 4, currentTime: 4.2 };
+
+  assert.equal(readAudioClockMs(healthy, 4200), 4200, 'a healthy unmuted element is the master clock');
+  assert.equal(readAudioClockMs(null, 4200), undefined, 'no element (overlay not mounted)');
+  assert.equal(readAudioClockMs({ ...healthy, muted: true }, 4200), undefined, 'muted: inaudible → wall clock');
+  assert.equal(readAudioClockMs({ ...healthy, paused: true }, 4200), undefined, 'paused (approval) → wall clock');
+  assert.equal(readAudioClockMs({ ...healthy, ended: true }, 4200), undefined, 'ended → wall clock');
+  assert.equal(readAudioClockMs({ ...healthy, readyState: 0 }, 4200), undefined, 'no metadata yet → wall clock');
+  assert.equal(readAudioClockMs({ ...healthy, readyState: 1 }, 4200), undefined, 'buffering → wall clock');
+  assert.equal(readAudioClockMs({ ...healthy, readyState: 2 }, 4200), 4200, 'HAVE_CURRENT_DATA is enough');
+  assert.equal(readAudioClockMs({ ...healthy, currentTime: NaN }, 4200), undefined, 'NaN position → wall clock');
+  assert.equal(readAudioClockMs({ ...healthy, currentTime: -1 }, 4200), undefined, 'negative position → wall clock');
+  assert.equal(readAudioClockMs(healthy, undefined), undefined, 'no session clock to compare against');
+
+  // Sanity window (prototype advanceTimelineBy: < 1.2s): an element further
+  // than 1.2s from the session clock would yank the visuals, so it is not
+  // trusted and the wall clock keeps running.
+  assert.equal(readAudioClockMs({ ...healthy, currentTime: 3 }, 4200), 3000, 'exactly 1.2s behind: still trusted');
+  assert.equal(readAudioClockMs({ ...healthy, currentTime: 2.9 }, 4200), undefined, '1.3s behind: rejected');
+  assert.equal(readAudioClockMs({ ...healthy, currentTime: 5 }, 4200), 5000, '0.8s ahead: trusted');
+  assert.equal(readAudioClockMs({ ...healthy, currentTime: 5.7 }, 4200), undefined, '1.5s ahead: rejected');
 });
 
 test('same-src-no-reload', () => {

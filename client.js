@@ -296,7 +296,16 @@ window.__ModuleLoader__.load({
           if (s.viewMode === 'practice' && s.session) {
             const ex = s.data?.exercises?.[s.session.id];
             const endMs = ex ? ex.timeline.practiceEndSec * 1000 : null;
-            if (!s.pending && dd > 0) s.session.elapsedMs += dd; // approval pauses the countdown
+            // Clock master: while the audio element is healthy the wiring
+            // reports its playback position (`audioMs`) and the session clock
+            // IS that position — one clock for picture and sound, so the
+            // audio is never re-seeked to chase a drifting wall clock (the
+            // live "tape getting stuck"). Anything else runs on +dt.
+            if (Number.isFinite(event.audioMs) && event.audioMs >= 0) {
+              s.session.elapsedMs = endMs !== null ? Math.min(event.audioMs, endMs) : event.audioMs;
+            } else if (!s.pending && dd > 0) {
+              s.session.elapsedMs += dd; // approval pauses the countdown
+            }
             if (!s.session.credited && endMs !== null && s.session.elapsedMs >= endMs) {
               s.session.credited = true; // idempotent: a second crossing credits nothing
               const domainId = ex.domainId;
@@ -363,6 +372,9 @@ window.__ModuleLoader__.load({
     const STATE_URL = 'api/vibefit/state';
 
     const TICK_INTERVAL_MS = 250;
+    // A healthy element further than this from the session clock is not
+    // trusted as the master clock (prototype advanceTimelineBy: < 1.2s).
+    const AUDIO_CLOCK_WINDOW_MS = 1200;
     const GET_RETRIES = 3; // initial try + up to 3 retries
     const RETRY_DELAY_MS = 1000;
     const PUT_RETRIES = 1; // initial try + exactly 1 silent retry
@@ -456,20 +468,45 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * wireSession(ctx, store) — host session / input / tick subscriptions.
+     * readAudioClockMs(audioEl, elapsedMs) → number | undefined
+     *   The <audio> element's playback position in ms — the practice's master
+     *   clock — but ONLY while the element is audibly running for the user:
+     *   unmuted, playing, not ended, with current data. Anything else returns
+     *   undefined and the reducer keeps its own wall clock. A position further
+     *   than AUDIO_CLOCK_WINDOW_MS from the session clock is rejected too: it
+     *   would yank the visuals (and it is what keeps a jump like `skip` from
+     *   being undone before its one-shot seek lands on the element).
+     *   DOM-free apart from reading the element: it never writes to it.
+     */
+    function readAudioClockMs(audioEl, elapsedMs) {
+      if (!audioEl || audioEl.muted || audioEl.paused || audioEl.ended) return undefined;
+      if (!(audioEl.readyState >= 2)) return undefined;
+      const sec = Number(audioEl.currentTime);
+      if (!Number.isFinite(sec) || sec < 0) return undefined;
+      const ms = sec * 1000;
+      if (!Number.isFinite(elapsedMs) || Math.abs(ms - elapsedMs) > AUDIO_CLOCK_WINDOW_MS) return undefined;
+      return ms;
+    }
+
+    /**
+     * wireSession(ctx, store, opts) — host session / input / tick subscriptions.
+     * opts.readAudioClock (optional) → number | undefined is sampled on every
+     * tick; a number rides on the tick as `audioMs` (see readAudioClockMs).
      * - uiSession.sessionStatus → any-running/any-pending → 'session-status'
      * - document keydown + pointerdown (passive) → 'input'
      * - document visibilitychange → 'visibility'
-     * - 250ms interval → 'tick' with a fresh now per tick
+     * - 250ms interval → 'tick' with a fresh now per tick, plus `audioMs`
+     *   when opts.readAudioClock() returns a number
      * Everything is created inside ctx.effect and released by one cleanup.
      * With no session-status observable the whole wiring is skipped (the
      * overlay still mounts): a missing service never breaks the UI.
      */
-    function wireSession(ctx, store) {
+    function wireSession(ctx, store, opts = {}) {
       const sessionStatus = ctx.uiSession && ctx.uiSession.sessionStatus;
       if (!sessionStatus || typeof sessionStatus.subscribe !== 'function') {
         return () => {};
       }
+      const readAudioClock = typeof opts.readAudioClock === 'function' ? opts.readAudioClock : null;
       return ctx.effect(() => {
         const onStatus = () => {
           const snapshot = sessionStatus.getSnapshot();
@@ -488,7 +525,14 @@ window.__ModuleLoader__.load({
           store.dispatch({ type: 'visibility', visible: document.visibilityState === 'visible' });
         };
         const onTick = () => {
-          store.dispatch({ type: 'tick', now: Date.now() });
+          // Sampled here, not in the reducer: `advance` stays DOM-free and a
+          // tick without a usable audio clock is byte-identical to before.
+          const audioMs = readAudioClock ? readAudioClock() : undefined;
+          store.dispatch({
+            type: 'tick',
+            now: Date.now(),
+            ...(audioMs !== undefined ? { audioMs } : {}),
+          });
         };
 
         const unsubscribeStatus = sessionStatus.subscribe(onStatus);
@@ -558,6 +602,14 @@ window.__ModuleLoader__.load({
     // produced; unmuting across a drift threshold seeks then plays; a source
     // only `load`s when it changed (and pins loop off). It never touches the
     // DOM — the host `apply` loop (below) is the only place commands run.
+    //
+    // STEADY STATE NEVER SEEKS (live bug "sounds like a tape getting stuck"):
+    // the reducer clock and the element clock always drift apart a little, so
+    // a per-tick drift check re-seeked the element several times a second.
+    // While the element is healthy the reducer clock follows IT (tick
+    // `audioMs`); the only positional command is the one-shot unmute
+    // correction, and a user jump (`skip`) is applied by `apply` from the
+    // reducer's `{to:'ui', op:'seek'}` effect.
     // ═════════════════════════════════════════════════════════════════════
 
     /**
@@ -565,7 +617,7 @@ window.__ModuleLoader__.load({
      *   prev: {src, muted, paused, currentTime}  — the element now
      *   next: {src, elapsedMs, isMuted, playing, freeRunning} — the surface
      *     we want (freeRunning: let the element run to its end, never seek)
-     *   opts: {driftSec} (default 0.22)
+     *   opts: {driftSec} (default 0.22; only the unmute edge is corrected)
      *   cmd ∈ 'load' | 'play' | 'pause' | {seek:mSec} | {setMuted:bool} | {setLoop:false}
      */
     function planAudioCommands(prev, next, opts = {}) {
@@ -610,21 +662,24 @@ window.__ModuleLoader__.load({
         return cmds;
       }
 
-      // (e) unmuted: reconcile position, then play/pause. A free-running
-      // tail (the completion chime, elapsedMs frozen) is never
-      // re-positioned — it plays to its natural end.
+      // (e) unmuted: ONE positional correction, on the unmute edge only (the
+      // element ran inaudibly and may have fallen behind). A free-running
+      // tail (the completion chime, elapsedMs frozen) is never re-positioned
+      // — it plays to its natural end. Past this edge the element is never
+      // seeked: while it is unmuted it IS the clock (tick `audioMs`), so
+      // "drift" can only mean the element is not healthy — and seeking a
+      // buffering element is exactly the stutter users heard.
       const drift = Math.abs(currentTime - elapsedSec);
       const becameUnmuted = pMuted && !nMuted;
       const positioned = !next.freeRunning;
-      if (positioned && becameUnmuted && drift > driftSec) {
+      if (becameUnmuted && positioned && drift > driftSec) {
         cmds.push({ seek: elapsedMs });
         cmds.push('play');
         return cmds;
       }
-      const offTrack = positioned && drift > driftSec;
-      if (offTrack) cmds.push({ seek: elapsedMs });
       if (next.playing) {
-        if (prev.paused || offTrack) cmds.push('play');
+        // `load()` leaves the element paused, so a loaded source also starts.
+        if (loaded || prev.paused) cmds.push('play');
       } else {
         cmds.push('pause');
       }
@@ -1901,7 +1956,11 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function createOverlayComponent(store, strings) {
+    // audioHolder: the one mutable bridge between the component that owns the
+    // <audio> element (below, mounted by React into the overlay slot) and the
+    // host wiring that runs outside React (the tick's readAudioClock, the
+    // one-shot seek listener). `el` is set by the element's ref callback.
+    function createOverlayComponent(store, strings, audioHolder = null) {
       // src is tracked here (element.src is absolute; we set it relative);
       // muted/paused/currentTime read back from the real element so the
       // mirror never drifts from reality (Task 10 polishes this live path).
@@ -1915,6 +1974,7 @@ window.__ModuleLoader__.load({
       const onAttachAudio = (el) => {
         if (!el && audioEl) audioEl.pause(); // genuine unmount: a detached element is stopped explicitly
         audioEl = el;
+        if (audioHolder) audioHolder.el = el;
         // A detached element loses its src: force a reload on the next
         // mount even if the same exercise restarts.
         if (!el) prevSrc = '';
@@ -1997,12 +2057,36 @@ window.__ModuleLoader__.load({
           createState: () => createInitialState({ now: Date.now() }),
           advance,
         });
-        wireSession(ctx, store);
+        // Master clock: while the overlay's <audio> is audibly running, every
+        // tick carries its playback position and the reducer follows it (one
+        // clock for picture and sound). The holder is filled by the element's
+        // ref once the overlay mounts.
+        const audioHolder = { el: null };
+        wireSession(ctx, store, {
+          readAudioClock: () => readAudioClockMs(audioHolder.el, store.getSnapshot().session?.elapsedMs),
+        });
+        // One-shot timeline jumps are reducer intent (`skip` → {to:'ui',
+        // op:'seek'}): position the element HERE, exactly once, before the
+        // listeners re-render — so the planner's steady state never has to
+        // seek (the prototype's syncMasterAudioElementToTimeline does the same
+        // on skip; a muted element is seeked too — inaudible, and it keeps
+        // picture and sound aligned for the unmute). Bound to the store (it
+        // dies with the plugin), not the host.
+        store.onEffect((effect) => {
+          const el = audioHolder.el;
+          if (!el || effect.to !== 'ui' || effect.op !== 'seek') return;
+          try {
+            el.currentTime = (Number(effect.elapsedMs) || 0) / 1000;
+          } catch {
+            // element not seekable yet (no metadata): the clock simply stays
+            // on the wall clock until the element is healthy and in window
+          }
+        });
         boot(ctx, store);
         ctx.slots.inject('shell.overlay', () =>
           ctx.slots.register(
             { name: 'shell.overlay', id: 'vibefit-wellness-overlay', order: 90 },
-            createOverlayComponent(store, DEFAULT_STRINGS),
+            createOverlayComponent(store, DEFAULT_STRINGS, audioHolder),
           ),
         );
       },
@@ -2017,6 +2101,7 @@ window.__ModuleLoader__.load({
         boot,
         planAudioCommands,
         audioTarget,
+        readAudioClockMs,
         GifFramePlanner,
         renderVibeFit,
         STYLE_ID,
