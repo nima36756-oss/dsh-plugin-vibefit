@@ -66,43 +66,97 @@ const listDir = async (dir) => {
 
 test('read-exercises-parses-data-file', () => {
   const lib = gifs.readExercises(packageDir);
-  assert.equal(lib.version, 1);
-  assert.equal(lib.graceSeconds, 8);
-  assert.equal(Object.keys(lib.exercises).length, 10);
-  assert.ok(Array.isArray(lib.jsdelivrBases) && lib.jsdelivrBases.length > 0);
-  assert.ok(Array.isArray(lib.blockedWords) && lib.blockedWords.length > 0);
+  assert.equal(lib.schemaVersion, '2.0.0');
+  assert.equal(lib.policy.waitGateSeconds, 8);
+  assert.equal(lib.policy.inputIdleSeconds, 3.5);
+  assert.ok(Array.isArray(lib.exercises));
+  assert.equal(lib.exercises.length, 11);
+  // v2 data carries no jsdelivrBases/blockedWords: the host keeps v1's
+  // whitelist constants (BLOCKED_WORDS / JSDELIVR_BASES) until the data file
+  // owns them again; resolveGifSpec prefers the data whenever it provides them.
+  assert.equal(lib.jsdelivrBases, undefined);
+  assert.equal(lib.blockedWords, undefined);
+  assert.ok(Array.isArray(gifs.JSDELIVR_BASES) && gifs.JSDELIVR_BASES.length > 0);
+  for (const base of gifs.JSDELIVR_BASES) {
+    assert.ok(base.startsWith('https://cdn.jsdelivr.net/'), `cdn base "${base}"`);
+  }
+  assert.ok(Array.isArray(gifs.BLOCKED_WORDS) && gifs.BLOCKED_WORDS.length > 30);
 });
 
-test('gif-ids-are-8', () => {
+// R15: GIF route keys are the `visual.gif` basenames of the gif-type
+// exercises — never their exercise ids.
+const GIF_KEYS = ['shoulder_1', 'waist_1', 'shoulder_2', 'finger_1', 'leg_1'];
+
+test('gif-ids-are-the-5-gif-basenames', () => {
   const ids = gifs.listGifIds(data);
-  assert.equal(ids.length, 8);
-  assert.equal(new Set(ids).size, 8, 'no duplicates');
-  assert.ok(!ids.includes('eye_1') && !ids.includes('eye_2'), 'eye exercises excluded');
-  for (const id of ['waist_1', 'waist_2', 'shoulder_1', 'shoulder_2', 'finger_1', 'finger_2', 'leg_1', 'leg_2']) {
-    assert.ok(ids.includes(id), `${id} listed`);
+  assert.deepEqual(ids, GIF_KEYS);
+  assert.equal(new Set(ids).size, 5, 'no duplicates');
+  for (const id of GIF_KEYS) {
+    const owner = data.exercises.find((ex) => ex.visual?.gif === `assets/gifs/${id}.gif`);
+    assert.ok(owner, `${id} is the visual.gif basename of a gif exercise`);
+    assert.ok(!ids.includes(owner.id), `${owner.id} (exercise id) is not a route key`);
   }
+  assert.ok(!ids.includes('gaze_blink') && !ids.includes('chin_tuck'), 'non-gif exercises excluded');
 });
 
 test('blocked-id-null', () => {
-  assert.equal(gifs.resolveGifSpec('eye_1', data), null);
-  assert.equal(gifs.resolveGifSpec('eye_2', data), null);
+  assert.equal(gifs.resolveGifSpec('eye_1', data), null, 'v1 id no longer a key');
+  assert.equal(gifs.resolveGifSpec('neck_side_stretch', data), null, 'exercise id is not a key (R15)');
+  assert.equal(gifs.resolveGifSpec('gaze_blink', data), null, 'non-gif exercise');
+  assert.equal(gifs.resolveGifSpec('chin_tuck', data), null, 'svg exercise');
   assert.equal(gifs.resolveGifSpec('no_such_id', data), null);
 });
 
 test('resolve-gif-spec-carries-whitelist', () => {
   for (const id of gifs.listGifIds(data)) {
+    const owner = data.exercises.find((ex) => ex.visual?.gif === `assets/gifs/${id}.gif`);
     const spec = gifs.resolveGifSpec(id, data);
     assert.ok(spec, `${id} resolves to a spec`);
-    assert.deepEqual(spec.endpoints, data.exercises[id].endpoints);
-    assert.deepEqual(spec.exactNames, data.exercises[id].exactNames);
-    assert.deepEqual(spec.blockedWords, data.blockedWords);
-    assert.deepEqual(spec.bases, data.jsdelivrBases);
+    assert.deepEqual(spec.endpoints, [owner.visual.jsdelivrEndpoint]);
+    assert.deepEqual(spec.exactNames, [owner.visual.exactMatch]);
+    assert.deepEqual(spec.blockedWords, gifs.BLOCKED_WORDS);
+    assert.deepEqual(spec.bases, gifs.JSDELIVR_BASES);
     assert.ok(spec.endpoints.length >= 1);
   }
 });
 
+test('resolve-gif-spec-prefers-data-owned-whitelists', () => {
+  // When the data file carries jsdelivrBases/blockedWords, they win over the
+  // host constants; the returned arrays are defensive copies.
+  const data2 = {
+    jsdelivrBases: ['https://cdn.example.org/db@x'],
+    blockedWords: ['bench'],
+    exercises: [
+      { id: 'a', visual: { type: 'gif', gif: 'assets/gifs/a_1.gif', jsdelivrEndpoint: '/api/en/a.json', exactMatch: 'a stretch' } },
+    ],
+  };
+  const spec = gifs.resolveGifSpec('a_1', data2);
+  assert.deepEqual(spec, {
+    endpoints: ['/api/en/a.json'],
+    exactNames: ['a stretch'],
+    blockedWords: ['bench'],
+    bases: ['https://cdn.example.org/db@x'],
+  });
+  spec.blockedWords.push('mutated');
+  spec.bases.push('mutated');
+  assert.deepEqual(gifs.resolveGifSpec('a_1', data2).blockedWords, ['bench']);
+  assert.deepEqual(gifs.resolveGifSpec('a_1', data2).bases, ['https://cdn.example.org/db@x']);
+  // A gif visual without its CDN coordinates is not resolvable.
+  assert.equal(
+    gifs.resolveGifSpec('b_1', { exercises: [{ id: 'b', visual: { type: 'gif', gif: 'assets/gifs/b_1.gif' } }] }),
+    null,
+  );
+  assert.deepEqual(
+    gifs.listGifIds({ exercises: [{ id: 'b', visual: { type: 'gif', gif: 'assets/gifs/not-a-gif.png' } }] }),
+    [],
+    'a visual.gif that is not a .gif is not a route key',
+  );
+  assert.deepEqual(gifs.listGifIds(undefined), []);
+  assert.equal(gifs.resolveGifSpec('shoulder_1', undefined), null);
+});
+
 test('is-desk-safe-accepts-bodyweight-only', () => {
-  const blocked = data.blockedWords;
+  const blocked = gifs.BLOCKED_WORDS;
   assert.equal(gifs.isDeskSafe({ name: 'standing calf raise', equipment: 'body weight' }, blocked), true);
   assert.equal(gifs.isDeskSafe({ name: 'standing calf raise', equipment: 'Bodyweight' }, blocked), true);
   assert.equal(gifs.isDeskSafe({ name: 'standing calf raise', equipment: '' }, blocked), true);
@@ -117,6 +171,8 @@ test('is-desk-safe-accepts-bodyweight-only', () => {
 });
 
 test('fetch-hit-cache', async (t) => {
+  // `waist_1` is the visual.gif basename of `side_stretch` (R15): the cache
+  // file, the route key and the inflight key all use the basename.
   const cacheDir = await mkTmp(t, 'hit');
   await fsp.writeFile(path.join(cacheDir, 'waist_1.gif'), GIF_BYTES);
   const { fetchImpl, calls } = fakeFetch(async () => {
@@ -190,7 +246,7 @@ test('fetch-falls-back-across-bases', async (t) => {
     bases: ['https://cdn1.example.org/db', 'https://cdn2.example.org/db'],
     endpoints: ['/api/en/a.json', '/api/en/b.json'],
     exactNames: ['standing side stretch'],
-    blockedWords: data.blockedWords,
+    blockedWords: gifs.BLOCKED_WORDS,
   };
   const hitUrl = `${spec.bases[1]}/gifs/side.gif`;
   const { fetchImpl, calls } = fakeFetch(async (url) => {
@@ -231,7 +287,7 @@ test('all-bases-fail', async (t) => {
     bases: ['https://cdn1.example.org/db', 'https://cdn2.example.org/db'],
     endpoints: ['/api/en/x.json'],
     exactNames: ['any name'],
-    blockedWords: data.blockedWords,
+    blockedWords: gifs.BLOCKED_WORDS,
   };
   // Every probe is a clean 404 -> not-found.
   const dir404 = await mkTmp(t, 'nf404');

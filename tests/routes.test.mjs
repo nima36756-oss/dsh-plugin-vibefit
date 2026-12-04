@@ -89,16 +89,115 @@ async function makeStateHandler(t, label, options = {}) {
   return { handler, dir, statePath };
 }
 
-// --- /vibefit-assets resource: audio / data / gif ---
+// A throwaway package directory with a hand-rolled data file and asset set,
+// for tests that need the whitelist and the disk to disagree.
+async function makePackage(t, label, { data, audio = {}, visuals = {} }) {
+  const dir = await tmpDir(t, `pkg-${label}`);
+  await fsp.mkdir(path.join(dir, 'data'), { recursive: true });
+  await fsp.mkdir(path.join(dir, 'assets', 'audio'), { recursive: true });
+  await fsp.mkdir(path.join(dir, 'assets', 'visuals'), { recursive: true });
+  await fsp.writeFile(path.join(dir, 'data', 'exercises.json'), JSON.stringify(data));
+  for (const [name, body] of Object.entries(audio)) {
+    await fsp.writeFile(path.join(dir, 'assets', 'audio', name), body);
+  }
+  for (const [name, body] of Object.entries(visuals)) {
+    await fsp.writeFile(path.join(dir, 'assets', 'visuals', name), body);
+  }
+  const gifCacheDir = path.join(dir, 'gif-cache');
+  const resource = createRouteResource({
+    packageDir: dir,
+    gifCacheDir,
+    now: NOW,
+    fetchImpl: async () => {
+      throw new Error('fetchImpl must not be called');
+    },
+  });
+  return { resource, dir, gifCacheDir };
+}
 
-test('audio-waist-1-200', async (t) => {
+const readShippedData = async () =>
+  JSON.parse(await fsp.readFile(path.join(packageDir, 'data', 'exercises.json'), 'utf8'));
+
+// --- /vibefit-assets resource: audio / data / visual / gif ---
+
+test('audio-track-200', async (t) => {
   const { resource } = await makeResource(t, 'a200');
-  const fixture = await fsp.readFile(path.join(packageDir, 'assets', 'audio', 'waist_1.mp3'));
-  const res = await resource(req('/vibefit-assets/audio/waist_1.mp3'));
+  const fixture = await fsp.readFile(path.join(packageDir, 'assets', 'audio', 'neck_side_stretch.mp3'));
+  const res = await resource(req('/vibefit-assets/audio/neck_side_stretch.mp3'));
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'audio/mpeg');
   assert.equal(res.headers.get('content-length'), String(fixture.byteLength));
   assert.ok(Buffer.from(await res.arrayBuffer()).equals(fixture));
+});
+
+test('audio-every-whitelisted-track-200', async (t) => {
+  // The 15 shipped tracks (11 lessons + 2 count tracks + 2 shared tracks) are
+  // all reachable through the route, byte-exact. The expected names are
+  // derived from the data here, independently of the host's own derivation.
+  const { resource } = await makeResource(t, 'aall');
+  const data = await readShippedData();
+  const names = new Set();
+  for (const track of Object.values(data.commonAudio)) names.add(path.basename(track.file));
+  for (const ex of data.exercises) {
+    names.add(path.basename(ex.audioFile));
+    if (ex.optionalCountAudioFile) names.add(path.basename(ex.optionalCountAudioFile));
+  }
+  assert.equal(names.size, 15);
+  for (const name of ['common_preview.mp3', 'common_skip.mp3', 'chin_tuck_count.mp3', 'calf_raise_count.mp3']) {
+    assert.ok(names.has(name), `${name} is whitelisted`);
+  }
+  for (const name of names) {
+    const fixture = await fsp.readFile(path.join(packageDir, 'assets', 'audio', name));
+    const res = await resource(req(`/vibefit-assets/audio/${name}`));
+    assert.equal(res.status, 200, `${name} → 200`);
+    assert.equal(res.headers.get('content-type'), 'audio/mpeg', `${name} content-type`);
+    assert.equal(res.headers.get('content-length'), String(fixture.byteLength), `${name} content-length`);
+    assert.ok(Buffer.from(await res.arrayBuffer()).equals(fixture), `${name} bytes`);
+  }
+});
+
+test('audio-whitelist-derived-from-data', async (t) => {
+  const data = await readShippedData();
+  // Two referenced tracks on disk, plus an orphan the data never mentions.
+  const kept = { 'walk_break.mp3': 'ID3walk', 'common_skip.mp3': 'ID3skip' };
+  const audio = { ...kept, 'orphan_track.mp3': 'ID3orphan' };
+  const { resource } = await makePackage(t, 'awl', { data, audio });
+  for (const [name, body] of Object.entries(kept)) {
+    const res = await resource(req(`/vibefit-assets/audio/${name}`));
+    assert.equal(res.status, 200, `${name} is referenced and shipped`);
+    assert.equal(await res.text(), body);
+  }
+  // On disk but unreferenced: the data-derived whitelist, not the filesystem,
+  // decides what is served.
+  const orphan = await resource(req('/vibefit-assets/audio/orphan_track.mp3'));
+  assert.equal(orphan.status, 404, 'an unreferenced file on disk is not served');
+  // Referenced but missing on disk keeps the ENOENT → 404 policy.
+  assert.equal((await resource(req('/vibefit-assets/audio/chin_tuck.mp3'))).status, 404);
+  // v1 names left the data, so they left the whitelist.
+  assert.equal((await resource(req('/vibefit-assets/audio/waist_1.mp3'))).status, 404);
+
+  // Extending the data extends the whitelist with no code change: a new
+  // lesson track and a new shared track (nested under audio/master/, like
+  // the shipped common tracks) both become reachable.
+  data.exercises.push({
+    id: 'new_move',
+    audioFile: 'assets/audio/new_track.mp3',
+    optionalCountAudioFile: 'audio/master/new_track_count.mp3',
+    visual: { type: 'breath_ring', gif: null, svg: null },
+  });
+  data.commonAudio.common_bell = { file: 'audio/master/common_bell.mp3', durationSec: 1, text: '叮' };
+  const { resource: extended } = await makePackage(t, 'awl2', {
+    data,
+    audio: {
+      ...audio,
+      'new_track.mp3': 'ID3new',
+      'new_track_count.mp3': 'ID3count',
+      'common_bell.mp3': 'ID3bell',
+    },
+  });
+  for (const name of ['new_track.mp3', 'new_track_count.mp3', 'common_bell.mp3']) {
+    assert.equal((await extended(req(`/vibefit-assets/audio/${name}`))).status, 200, `${name} → 200`);
+  }
 });
 
 test('audio-traversal-400', async (t) => {
@@ -141,8 +240,8 @@ test('unknown-path-404', async (t) => {
 
 test('method-head-200', async (t) => {
   const { resource } = await makeResource(t, 'mhead');
-  const fixture = await fsp.readFile(path.join(packageDir, 'assets', 'audio', 'waist_1.mp3'));
-  const res = await resource(req('/vibefit-assets/audio/waist_1.mp3', { method: 'HEAD' }));
+  const fixture = await fsp.readFile(path.join(packageDir, 'assets', 'audio', 'neck_side_stretch.mp3'));
+  const res = await resource(req('/vibefit-assets/audio/neck_side_stretch.mp3', { method: 'HEAD' }));
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('content-type'), 'audio/mpeg');
   assert.equal(res.headers.get('content-length'), String(fixture.byteLength));
@@ -152,12 +251,72 @@ test('method-head-200', async (t) => {
 test('resource-method-post-405', async (t) => {
   const { resource } = await makeResource(t, 'r405');
   const res = await resource(
-    req('/vibefit-assets/audio/waist_1.mp3', { method: 'POST', body: 'x' }),
+    req('/vibefit-assets/audio/neck_side_stretch.mp3', { method: 'POST', body: 'x' }),
   );
   assert.equal(res.status, 405);
 });
 
+test('visual-svg-200', async (t) => {
+  const { resource } = await makeResource(t, 'v200');
+  for (const name of ['chin_tuck.svg', 'scapula_squeeze.svg']) {
+    const fixture = await fsp.readFile(path.join(packageDir, 'assets', 'visuals', name));
+    const res = await resource(req(`/vibefit-assets/visual/${name}`));
+    assert.equal(res.status, 200, `${name} → 200`);
+    assert.equal(res.headers.get('content-type'), 'image/svg+xml', `${name} content-type`);
+    assert.equal(res.headers.get('content-length'), String(fixture.byteLength), `${name} content-length`);
+    assert.ok(Buffer.from(await res.arrayBuffer()).equals(fixture), `${name} bytes`);
+  }
+});
+
+test('visual-svg-head-200', async (t) => {
+  const { resource } = await makeResource(t, 'vhead');
+  const fixture = await fsp.readFile(path.join(packageDir, 'assets', 'visuals', 'chin_tuck.svg'));
+  const res = await resource(req('/vibefit-assets/visual/chin_tuck.svg', { method: 'HEAD' }));
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('content-type'), 'image/svg+xml');
+  assert.equal(res.headers.get('content-length'), String(fixture.byteLength));
+  assert.equal((await res.arrayBuffer()).byteLength, 0, 'HEAD carries headers, no body');
+});
+
+test('visual-svg-unknown-404', async (t) => {
+  const { resource } = await makeResource(t, 'v404');
+  // Only chin_tuck|scapula_squeeze are whitelisted: other names, other
+  // extensions, extra segments and traversal (encoded or plain) all miss.
+  for (const rel of [
+    'visual/other.svg',
+    'visual/icon.svg',
+    'visual/chin_tuck.png',
+    'visual/chin_tuck',
+    'visual/CHIN_TUCK.svg',
+    'visual/chin_tuck.svg/extra',
+    'visual/..%2F..%2Ficon.svg',
+    'visual/../icon.svg',
+    'visuals/chin_tuck.svg',
+  ]) {
+    const res = await resource(req(`/vibefit-assets/${rel}`));
+    assert.equal(res.status, 404, `${rel} → 404`);
+  }
+});
+
+test('visual-svg-post-405', async (t) => {
+  const { resource } = await makeResource(t, 'v405');
+  const res = await resource(
+    req('/vibefit-assets/visual/chin_tuck.svg', { method: 'POST', body: 'x' }),
+  );
+  assert.equal(res.status, 405);
+});
+
+test('visual-svg-missing-on-disk-404', async (t) => {
+  // Whitelisted by the data but absent from the package: the ENOENT → 404
+  // policy of the audio route applies to visuals too.
+  const { resource } = await makePackage(t, 'vmiss', { data: await readShippedData() });
+  const res = await resource(req('/vibefit-assets/visual/chin_tuck.svg'));
+  assert.equal(res.status, 404);
+});
+
 test('gif-200', async (t) => {
+  // R15: `waist_1` is the visual.gif basename of `side_stretch` — the route
+  // key, the cache file name and the inflight key all use that basename.
   const data = gifs.readExercises(packageDir);
   const spec = gifs.resolveGifSpec('waist_1', data);
   const gifUrl = `${spec.bases[0]}/gifs/waist_1.gif`;
@@ -185,6 +344,9 @@ test('gif-unknown-404', async (t) => {
   const { resource } = await makeResource(t, 'g404', { fetchImpl });
   const res = await resource(req('/vibefit-assets/gif/no_such_id.gif'));
   assert.equal(res.status, 404);
+  // R15: an exercise id is not a GIF route key, even for a gif exercise.
+  assert.equal((await resource(req('/vibefit-assets/gif/side_stretch.gif'))).status, 404);
+  assert.equal((await resource(req('/vibefit-assets/gif/chin_tuck.gif'))).status, 404);
   assert.equal(calls.length, 0);
 });
 

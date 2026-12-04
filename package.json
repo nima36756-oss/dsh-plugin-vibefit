@@ -18,6 +18,7 @@
     "lib",
     "data",
     "assets/audio",
+    "assets/visuals",
     "cordis.patch.yml",
     "locale",
     "icon.svg",

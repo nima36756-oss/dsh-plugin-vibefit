@@ -94,11 +94,20 @@ test('README.md carries the four mandated publish sections', () => {
 test('package.json files whitelist covers every new publish artifact', () => {
   const pkg = JSON.parse(read('package.json'));
   const files = Array.isArray(pkg.files) ? pkg.files : [];
-  // Directory entries cover their contents: locale → locale/*.json, docs → docs/DETAIL.md.
-  for (const entry of ['locale', 'icon.svg', 'docs', 'README.md']) {
+  // Directory entries cover their contents: locale → locale/*.json, docs → docs/DETAIL.md,
+  // assets/visuals → the SVGs served by GET /vibefit-assets/visual/<name>.svg.
+  for (const entry of ['locale', 'icon.svg', 'docs', 'README.md', 'assets/audio', 'assets/visuals']) {
     assert.ok(files.includes(entry), `files includes "${entry}"`);
   }
-  for (const artifact of ['locale/en.json', 'locale/zh.json', 'icon.svg', 'docs/DETAIL.md', 'README.md']) {
+  for (const artifact of [
+    'locale/en.json',
+    'locale/zh.json',
+    'icon.svg',
+    'docs/DETAIL.md',
+    'README.md',
+    'assets/visuals/chin_tuck.svg',
+    'assets/visuals/scapula_squeeze.svg',
+  ]) {
     assert.ok(exists(artifact), `publish artifact exists: ${artifact}`);
   }
 });
