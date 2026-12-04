@@ -1,578 +1,1495 @@
 {
-  "version": 1,
-  "graceSeconds": 8,
-  "idleSeconds": 3.5,
-  "autoCloseDelayMs": 850,
-  "jsdelivrBases": [
-    "https://cdn.jsdelivr.net/gh/JahelCuadrado/ExerciseGymGifsDB@v1.1.0",
-    "https://cdn.jsdelivr.net/gh/JahelCuadrado/ExerciseGymGifsDB@main"
-  ],
-  "blockedWords": [
-    "dumbbell",
-    "barbell",
-    "cable",
-    "machine",
-    "kettlebell",
-    "band",
-    "smith",
-    "ez-bar",
-    "ez barbell",
-    "lever",
-    "leverage",
-    "ball",
-    "bosu",
-    "weighted",
-    "assisted",
-    "roller",
-    "rope",
-    "trx",
-    "suspension",
-    "towel",
-    "partner",
-    "plate",
-    "lying",
-    "lie on",
-    "floor",
-    "ground",
-    "mat",
-    "kneel",
-    "all fours",
-    "plank",
-    "push-up",
-    "push up",
-    "bench",
-    "incline",
-    "decline",
-    "hang",
-    "jump",
-    "hop",
-    "burpee",
-    "lunge",
-    "squat",
-    "sit-up",
-    "crunch",
-    "deadlift",
-    "row",
-    "pole",
-    "rack"
-  ],
-  "painDomains": [
+  "schemaVersion": "2.0.0",
+  "generatedAt": "2026-12-04",
+  "policy": {
+    "waitGateSeconds": 8,
+    "inputIdleSeconds": 3.5,
+    "previewCountdownSeconds": 10,
+    "minBreakIntervalMinutes": 30,
+    "defaultMuted": true,
+    "quotas": {
+      "light": {
+        "dailyMin": 2,
+        "dailyMax": 4
+      },
+      "medium": {
+        "dailyMin": 0,
+        "dailyMax": 3
+      },
+      "heavy": {
+        "dailyMin": 0,
+        "dailyMax": 2
+      },
+      "dailyTargetTotal": 7
+    },
+    "uiCopy": {
+      "pillLabel": "● vibefit",
+      "hubTitleTemplate": "vibefit · 今日 {done}/7"
+    }
+  },
+  "commonAudio": {
+    "common_preview": {
+      "file": "audio/master/common_preview.mp3",
+      "durationSec": 7.44,
+      "text": "AI 还在思考，要不要站起来松一下？10 秒后开始，随时可以跳过。"
+    },
+    "common_skip": {
+      "file": "audio/master/common_skip.mp3",
+      "durationSec": 2.27,
+      "text": "好的，继续等你。"
+    }
+  },
+  "tiers": {
+    "light": [
+      "walk_break",
+      "gaze_blink"
+    ],
+    "medium": [
+      "chin_tuck",
+      "scapula_squeeze",
+      "breath_reset",
+      "palm_warm"
+    ],
+    "heavy": [
+      "neck_side_stretch",
+      "side_stretch",
+      "upper_back_stretch",
+      "wrist_flexor_stretch",
+      "calf_raise"
+    ]
+  },
+  "exercises": [
     {
-      "id": "waist",
-      "name": "腰酸",
-      "sub": "腰椎与侧腰减压",
-      "moves": [
-        "waist_1",
-        "waist_2"
+      "id": "walk_break",
+      "code": "L1",
+      "zhName": "起身走动",
+      "tier": "light",
+      "skeleton": "walk60",
+      "posture": "standing_walk",
+      "postureLabel": "站立走动",
+      "audioFile": "assets/audio/walk_break.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "moderate",
+        "label": "中",
+        "summary": "餐后与久坐间歇轻度走动显著降低血糖 iAUC (−11.8%) 与收缩压 (−5.2 mmHg)",
+        "citations": [
+          "Duran et al., 2023",
+          "Dunstan et al., 2012"
+        ]
+      },
+      "contraindication": "起身慢一点，头晕就停下",
+      "visual": {
+        "type": "breath_ring",
+        "gif": null,
+        "svg": null
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 11.43,
+        "practiceStartSec": 11.93,
+        "bellDoneAtSec": 71.93,
+        "completeCueStartSec": 72.28,
+        "totalSec": 75.84
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 4.91,
+          "cardSwitchAtSec": 0.0,
+          "text": "站起来，离开椅子，在工位旁慢慢走一走。"
+        },
+        {
+          "step": 2,
+          "startSec": 6.41,
+          "endSec": 10.93,
+          "cardSwitchAtSec": 6.06,
+          "text": "不用快，像去倒杯水那样就行，走满一分钟。"
+        }
+      ],
+      "phases": [
+        {
+          "kind": "walk",
+          "startSec": 11.93,
+          "endSec": 71.93,
+          "promptsAtSec": [
+            26.93,
+            41.93,
+            56.93
+          ]
+        }
       ]
     },
     {
-      "id": "shoulder",
-      "name": "肩周疼",
-      "sub": "颈侧与肩胛松解",
-      "moves": [
-        "shoulder_1",
-        "shoulder_2"
+      "id": "gaze_blink",
+      "code": "L2",
+      "zhName": "远眺 + 完整眨眼",
+      "tier": "light",
+      "skeleton": "walk60",
+      "posture": "seated",
+      "postureLabel": "原位坐姿",
+      "audioFile": "assets/audio/gaze_blink.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "moderate",
+        "label": "中（眨眼训练）/ 弱（20s远眺专家意见）",
+        "summary": "完整眨眼训练改善干眼泪膜稳定性有 RCT 支持；远眺放松睫状肌为视光专家共识",
+        "citations": [
+          "Arita et al., 2025 RCT",
+          "Johnson et al., 2023"
+        ]
+      },
+      "contraindication": "青光眼者请勿按压眼球",
+      "visual": {
+        "type": "eye_halo",
+        "gif": null,
+        "svg": null,
+        "blinkIntervalSec": 10
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 13.96,
+        "practiceStartSec": 14.46,
+        "bellDoneAtSec": 74.46,
+        "completeCueStartSec": 74.81,
+        "totalSec": 78.37
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 5.17,
+          "cardSwitchAtSec": 0.0,
+          "text": "把视线移到六米以外的窗外或房间最远处。"
+        },
+        {
+          "step": 2,
+          "startSec": 6.67,
+          "endSec": 13.46,
+          "cardSwitchAtSec": 6.32,
+          "text": "每十秒，慢慢地完全闭上眼，停半秒，再睁开。"
+        }
+      ],
+      "phases": [
+        {
+          "kind": "gaze_blink",
+          "startSec": 14.46,
+          "endSec": 74.46,
+          "blinkAtSec": [
+            16.46,
+            26.46,
+            36.46,
+            46.46,
+            56.46,
+            66.46
+          ]
+        }
       ]
     },
     {
-      "id": "finger",
-      "name": "手指僵硬",
-      "sub": "指屈肌与腕管滑润",
-      "moves": [
-        "finger_1",
-        "finger_2"
+      "id": "chin_tuck",
+      "code": "M1",
+      "zhName": "坐姿收下巴",
+      "tier": "medium",
+      "skeleton": "isometric10",
+      "posture": "seated",
+      "postureLabel": "坐姿",
+      "audioFile": "assets/audio/chin_tuck.mp3",
+      "optionalCountAudioFile": "assets/audio/chin_tuck_count.mp3",
+      "evidence": {
+        "grade": "moderate",
+        "label": "中",
+        "summary": "深层颈屈肌等长激活缓解慢性颈痛具 Cochrane 中等 GRADE 证据",
+        "citations": [
+          "Gross et al., 2016",
+          "Martin-Gomez et al., 2019"
+        ]
+      },
+      "contraindication": "手臂放射痛、麻木、无力请停止（颈神经根病红旗，AAOS）",
+      "visual": {
+        "type": "svg_2frame",
+        "gif": null,
+        "svg": "visuals/chin_tuck.svg"
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 22.11,
+        "practiceStartSec": 22.61,
+        "bellDoneAtSec": 82.61,
+        "completeCueStartSec": 82.96,
+        "totalSec": 86.52
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 8.06,
+          "cardSwitchAtSec": 0.0,
+          "text": "坐直，眼睛平视前方，下巴微微往回收，像在夹住下巴。"
+        },
+        {
+          "step": 2,
+          "startSec": 9.56,
+          "endSec": 14.85,
+          "cardSwitchAtSec": 9.21,
+          "text": "收到后颈有拉长感就停住，保持五秒，然后放松。"
+        },
+        {
+          "step": 3,
+          "startSec": 16.35,
+          "endSec": 21.61,
+          "cardSwitchAtSec": 16.0,
+          "text": "不要低头看地面，是水平往后收，不是往下点。"
+        }
+      ],
+      "phases": [
+        {
+          "rep": 1,
+          "kind": "contract",
+          "startSec": 22.61,
+          "endSec": 27.61
+        },
+        {
+          "rep": 1,
+          "kind": "relax",
+          "startSec": 27.61,
+          "endSec": 28.61
+        },
+        {
+          "rep": 2,
+          "kind": "contract",
+          "startSec": 28.61,
+          "endSec": 33.61
+        },
+        {
+          "rep": 2,
+          "kind": "relax",
+          "startSec": 33.61,
+          "endSec": 34.61
+        },
+        {
+          "rep": 3,
+          "kind": "contract",
+          "startSec": 34.61,
+          "endSec": 39.61
+        },
+        {
+          "rep": 3,
+          "kind": "relax",
+          "startSec": 39.61,
+          "endSec": 40.61
+        },
+        {
+          "rep": 4,
+          "kind": "contract",
+          "startSec": 40.61,
+          "endSec": 45.61
+        },
+        {
+          "rep": 4,
+          "kind": "relax",
+          "startSec": 45.61,
+          "endSec": 46.61
+        },
+        {
+          "rep": 5,
+          "kind": "contract",
+          "startSec": 46.61,
+          "endSec": 51.61
+        },
+        {
+          "rep": 5,
+          "kind": "relax",
+          "startSec": 51.61,
+          "endSec": 52.61
+        },
+        {
+          "rep": 6,
+          "kind": "contract",
+          "startSec": 52.61,
+          "endSec": 57.61
+        },
+        {
+          "rep": 6,
+          "kind": "relax",
+          "startSec": 57.61,
+          "endSec": 58.61
+        },
+        {
+          "rep": 7,
+          "kind": "contract",
+          "startSec": 58.61,
+          "endSec": 63.61
+        },
+        {
+          "rep": 7,
+          "kind": "relax",
+          "startSec": 63.61,
+          "endSec": 64.61
+        },
+        {
+          "rep": 8,
+          "kind": "contract",
+          "startSec": 64.61,
+          "endSec": 69.61
+        },
+        {
+          "rep": 8,
+          "kind": "relax",
+          "startSec": 69.61,
+          "endSec": 70.61
+        },
+        {
+          "rep": 9,
+          "kind": "contract",
+          "startSec": 70.61,
+          "endSec": 75.61
+        },
+        {
+          "rep": 9,
+          "kind": "relax",
+          "startSec": 75.61,
+          "endSec": 76.61
+        },
+        {
+          "rep": 10,
+          "kind": "contract",
+          "startSec": 76.61,
+          "endSec": 81.61
+        },
+        {
+          "rep": 10,
+          "kind": "relax",
+          "startSec": 81.61,
+          "endSec": 82.61
+        }
       ]
     },
     {
-      "id": "leg",
-      "name": "腿僵硬",
-      "sub": "小腿静脉回流泵血",
-      "moves": [
-        "leg_1",
-        "leg_2"
+      "id": "scapula_squeeze",
+      "code": "M2",
+      "zhName": "坐姿肩胛后缩",
+      "tier": "medium",
+      "skeleton": "isometric10",
+      "posture": "seated",
+      "postureLabel": "坐姿",
+      "audioFile": "assets/audio/scapula_squeeze.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "moderate",
+        "label": "中",
+        "summary": "办公人群肩胛稳定肌耐力训练显著减轻颈肩疼痛（RCT 中等证据）",
+        "citations": [
+          "Shariat et al., 2018"
+        ]
+      },
+      "contraindication": "肩袖损伤/肩关节不稳者避免疼痛用力",
+      "visual": {
+        "type": "svg_2frame",
+        "gif": null,
+        "svg": "visuals/scapula_squeeze.svg"
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 20.53,
+        "practiceStartSec": 21.03,
+        "bellDoneAtSec": 81.03,
+        "completeCueStartSec": 81.38,
+        "totalSec": 84.94
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 7.84,
+          "cardSwitchAtSec": 0.0,
+          "text": "双臂自然放下来，两侧肩胛骨往后往中间夹，像夹住一支笔。"
+        },
+        {
+          "step": 2,
+          "startSec": 9.34,
+          "endSec": 15.35,
+          "cardSwitchAtSec": 8.99,
+          "text": "夹到最大保持五秒，不要耸肩，然后完全放松。"
+        },
+        {
+          "step": 3,
+          "startSec": 16.85,
+          "endSec": 20.03,
+          "cardSwitchAtSec": 16.5,
+          "text": "肩膀往下沉，别让它跑到耳朵旁边。"
+        }
+      ],
+      "phases": [
+        {
+          "rep": 1,
+          "kind": "contract",
+          "startSec": 21.03,
+          "endSec": 26.03
+        },
+        {
+          "rep": 1,
+          "kind": "relax",
+          "startSec": 26.03,
+          "endSec": 27.03
+        },
+        {
+          "rep": 2,
+          "kind": "contract",
+          "startSec": 27.03,
+          "endSec": 32.03
+        },
+        {
+          "rep": 2,
+          "kind": "relax",
+          "startSec": 32.03,
+          "endSec": 33.03
+        },
+        {
+          "rep": 3,
+          "kind": "contract",
+          "startSec": 33.03,
+          "endSec": 38.03
+        },
+        {
+          "rep": 3,
+          "kind": "relax",
+          "startSec": 38.03,
+          "endSec": 39.03
+        },
+        {
+          "rep": 4,
+          "kind": "contract",
+          "startSec": 39.03,
+          "endSec": 44.03
+        },
+        {
+          "rep": 4,
+          "kind": "relax",
+          "startSec": 44.03,
+          "endSec": 45.03
+        },
+        {
+          "rep": 5,
+          "kind": "contract",
+          "startSec": 45.03,
+          "endSec": 50.03
+        },
+        {
+          "rep": 5,
+          "kind": "relax",
+          "startSec": 50.03,
+          "endSec": 51.03
+        },
+        {
+          "rep": 6,
+          "kind": "contract",
+          "startSec": 51.03,
+          "endSec": 56.03
+        },
+        {
+          "rep": 6,
+          "kind": "relax",
+          "startSec": 56.03,
+          "endSec": 57.03
+        },
+        {
+          "rep": 7,
+          "kind": "contract",
+          "startSec": 57.03,
+          "endSec": 62.03
+        },
+        {
+          "rep": 7,
+          "kind": "relax",
+          "startSec": 62.03,
+          "endSec": 63.03
+        },
+        {
+          "rep": 8,
+          "kind": "contract",
+          "startSec": 63.03,
+          "endSec": 68.03
+        },
+        {
+          "rep": 8,
+          "kind": "relax",
+          "startSec": 68.03,
+          "endSec": 69.03
+        },
+        {
+          "rep": 9,
+          "kind": "contract",
+          "startSec": 69.03,
+          "endSec": 74.03
+        },
+        {
+          "rep": 9,
+          "kind": "relax",
+          "startSec": 74.03,
+          "endSec": 75.03
+        },
+        {
+          "rep": 10,
+          "kind": "contract",
+          "startSec": 75.03,
+          "endSec": 80.03
+        },
+        {
+          "rep": 10,
+          "kind": "relax",
+          "startSec": 80.03,
+          "endSec": 81.03
+        }
       ]
     },
     {
-      "id": "eye",
-      "name": "眼睛干涩",
-      "sub": "远眺与掌心温敷",
-      "moves": [
-        "eye_1",
-        "eye_2"
+      "id": "breath_reset",
+      "code": "M3",
+      "zhName": "膈肌呼吸",
+      "tier": "medium",
+      "skeleton": "breath6",
+      "posture": "seated",
+      "postureLabel": "坐姿",
+      "audioFile": "assets/audio/breath_reset.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "moderate",
+        "label": "中",
+        "summary": "慢速呼长于吸呼吸显著降低主观压力与交感张力（12 RCT, g = −0.35）",
+        "citations": [
+          "Fincham et al., 2023",
+          "Laborde et al., 2022"
+        ]
+      },
+      "contraindication": "头晕手麻（过度通气）即停；不要憋气",
+      "visual": {
+        "type": "breath_ring",
+        "gif": null,
+        "svg": null,
+        "inhaleSec": 4,
+        "exhaleSec": 6
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 21.32,
+        "practiceStartSec": 21.82,
+        "bellDoneAtSec": 81.82,
+        "completeCueStartSec": 82.17,
+        "totalSec": 85.73
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 7.66,
+          "cardSwitchAtSec": 0.0,
+          "text": "一只手放腹部，用鼻子慢慢吸气四秒，感觉手被顶起来。"
+        },
+        {
+          "step": 2,
+          "startSec": 9.16,
+          "endSec": 13.07,
+          "cardSwitchAtSec": 8.81,
+          "text": "再用嘴慢慢呼气六秒，把气放空。"
+        },
+        {
+          "step": 3,
+          "startSec": 14.57,
+          "endSec": 20.82,
+          "cardSwitchAtSec": 14.22,
+          "text": "呼吸节奏跟着光圈：放大吸气，缩小呼气。"
+        }
+      ],
+      "phases": [
+        {
+          "cycle": 1,
+          "kind": "inhale",
+          "startSec": 21.82,
+          "endSec": 25.82
+        },
+        {
+          "cycle": 1,
+          "kind": "exhale",
+          "startSec": 25.82,
+          "endSec": 31.82
+        },
+        {
+          "cycle": 2,
+          "kind": "inhale",
+          "startSec": 31.82,
+          "endSec": 35.82
+        },
+        {
+          "cycle": 2,
+          "kind": "exhale",
+          "startSec": 35.82,
+          "endSec": 41.82
+        },
+        {
+          "cycle": 3,
+          "kind": "inhale",
+          "startSec": 41.82,
+          "endSec": 45.82
+        },
+        {
+          "cycle": 3,
+          "kind": "exhale",
+          "startSec": 45.82,
+          "endSec": 51.82
+        },
+        {
+          "cycle": 4,
+          "kind": "inhale",
+          "startSec": 51.82,
+          "endSec": 55.82
+        },
+        {
+          "cycle": 4,
+          "kind": "exhale",
+          "startSec": 55.82,
+          "endSec": 61.82
+        },
+        {
+          "cycle": 5,
+          "kind": "inhale",
+          "startSec": 61.82,
+          "endSec": 65.82
+        },
+        {
+          "cycle": 5,
+          "kind": "exhale",
+          "startSec": 65.82,
+          "endSec": 71.82
+        },
+        {
+          "cycle": 6,
+          "kind": "inhale",
+          "startSec": 71.82,
+          "endSec": 75.82
+        },
+        {
+          "cycle": 6,
+          "kind": "exhale",
+          "startSec": 75.82,
+          "endSec": 81.82
+        }
+      ]
+    },
+    {
+      "id": "palm_warm",
+      "code": "M4",
+      "zhName": "掌心温敷",
+      "tier": "medium",
+      "skeleton": "palm",
+      "posture": "seated",
+      "postureLabel": "坐姿",
+      "audioFile": "assets/audio/palm_warm.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "weak",
+        "label": "弱（仅温热，严禁按压）",
+        "summary": "眼周温热改善睑板腺脂质流动（TFOS）；按压眼球会使眼压骤升（14.9→22 mmHg）属有害操作",
+        "citations": [
+          "Xu et al., 2022",
+          "Xu & Lam, 2024"
+        ]
+      },
+      "contraindication": "青光眼、近期眼科手术、圆锥角膜请不要做；绝对不按压眼球",
+      "visual": {
+        "type": "palm_halo",
+        "gif": null,
+        "svg": null
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 18.03,
+        "practiceStartSec": 18.53,
+        "bellDoneAtSec": 78.53,
+        "completeCueStartSec": 78.88,
+        "totalSec": 82.44
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 4.84,
+          "cardSwitchAtSec": 0.0,
+          "text": "双手掌心快速对搓，搓到明显发热。"
+        },
+        {
+          "step": 2,
+          "startSec": 6.34,
+          "endSec": 12.31,
+          "cardSwitchAtSec": 5.99,
+          "text": "闭上眼，把掌心虚扣在眼眶上，不要压，只是罩着。"
+        },
+        {
+          "step": 3,
+          "startSec": 13.81,
+          "endSec": 17.53,
+          "cardSwitchAtSec": 13.46,
+          "text": "感受掌心的温度，轻轻呼吸。"
+        }
+      ],
+      "phases": [
+        {
+          "kind": "rub_hands",
+          "startSec": 18.53,
+          "endSec": 28.53
+        },
+        {
+          "kind": "cup_warm",
+          "startSec": 28.53,
+          "endSec": 78.53
+        }
+      ]
+    },
+    {
+      "id": "neck_side_stretch",
+      "code": "H1",
+      "zhName": "站立颈侧拉伸",
+      "tier": "heavy",
+      "skeleton": "stretch_bilateral2",
+      "posture": "standing",
+      "postureLabel": "站立",
+      "audioFile": "assets/audio/neck_side_stretch.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "moderate",
+        "label": "中",
+        "summary": "上斜方肌/肩胛提肌静态拉伸缓解颈肩痛具中—大幅效应；左右各 20s 符合 ACSM 10–30s 规范",
+        "citations": [
+          "Gross et al., 2016",
+          "Garber et al., 2011 (ACSM)"
+        ]
+      },
+      "contraindication": "出现手臂放射痛、麻木、刺痛立即停止（AAOS）",
+      "visual": {
+        "type": "gif",
+        "gif": "assets/gifs/shoulder_1.gif",
+        "jsdelivrEndpoint": "/api/en/muscles/levator-scapulae.json",
+        "exactMatch": "side push neck stretch",
+        "peakFrameHint": 0.5
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 21.29,
+        "practiceStartSec": 21.79,
+        "bellDoneAtSec": 77.29,
+        "completeCueStartSec": 77.64,
+        "totalSec": 81.2
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 5.66,
+          "cardSwitchAtSec": 0.0,
+          "text": "站起来，右手越过头顶轻轻搭在左耳上方。"
+        },
+        {
+          "step": 2,
+          "startSec": 7.16,
+          "endSec": 14.22,
+          "cardSwitchAtSec": 6.81,
+          "text": "呼气，用手掌的重量轻轻把头带向右肩，感到左侧脖子拉长。"
+        },
+        {
+          "step": 3,
+          "startSec": 15.72,
+          "endSec": 20.79,
+          "cardSwitchAtSec": 15.37,
+          "text": "只是轻轻搭着，千万不要用力拉；肩膀往下沉。"
+        }
+      ],
+      "phases": [
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "move",
+          "startSec": 21.79,
+          "endSec": 25.24
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "hold",
+          "startSec": 25.24,
+          "endSec": 45.24
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "relax",
+          "startSec": 45.24,
+          "endSec": 47.44
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "rest",
+          "startSec": 47.44,
+          "endSec": 49.44
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "move",
+          "startSec": 49.44,
+          "endSec": 53.09
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "hold",
+          "startSec": 53.09,
+          "endSec": 73.09
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "relax",
+          "startSec": 73.09,
+          "endSec": 75.29
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "rest",
+          "startSec": 75.29,
+          "endSec": 77.29
+        }
+      ]
+    },
+    {
+      "id": "side_stretch",
+      "code": "H2",
+      "zhName": "站立体侧屈",
+      "tier": "heavy",
+      "skeleton": "stretch_bilateral2",
+      "posture": "standing",
+      "postureLabel": "站立",
+      "audioFile": "assets/audio/side_stretch.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "weak",
+        "label": "弱",
+        "summary": "单项无独立 RCT，归入柔韧性训练改善慢性腰痛功能（网络 Meta）；左右各 20s",
+        "citations": [
+          "Hayden et al., 2021"
+        ]
+      },
+      "contraindication": "腰椎间盘急性期/神经症状者不做",
+      "visual": {
+        "type": "gif",
+        "gif": "assets/gifs/waist_1.gif",
+        "jsdelivrEndpoint": "/api/en/categories/stretching.json",
+        "exactMatch": "standing lateral stretch",
+        "peakFrameHint": 0.5
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 22.09,
+        "practiceStartSec": 22.59,
+        "bellDoneAtSec": 78.09,
+        "completeCueStartSec": 78.44,
+        "totalSec": 82.0
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 6.3,
+          "cardSwitchAtSec": 0.0,
+          "text": "双脚与肩同宽站稳，双手十指交扣举过头顶。"
+        },
+        {
+          "step": 2,
+          "startSec": 7.8,
+          "endSec": 14.1,
+          "cardSwitchAtSec": 7.45,
+          "text": "呼气向一侧弯，感觉对侧肋骨到腰际被拉开。"
+        },
+        {
+          "step": 3,
+          "startSec": 15.6,
+          "endSec": 21.59,
+          "cardSwitchAtSec": 15.25,
+          "text": "身体在一个平面里侧弯，不要往前倒；骨盆不要跟着动。"
+        }
+      ],
+      "phases": [
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "move",
+          "startSec": 22.59,
+          "endSec": 26.04
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "hold",
+          "startSec": 26.04,
+          "endSec": 46.04
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "relax",
+          "startSec": 46.04,
+          "endSec": 48.24
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "rest",
+          "startSec": 48.24,
+          "endSec": 50.24
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "move",
+          "startSec": 50.24,
+          "endSec": 53.89
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "hold",
+          "startSec": 53.89,
+          "endSec": 73.89
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "relax",
+          "startSec": 73.89,
+          "endSec": 76.09
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "rest",
+          "startSec": 76.09,
+          "endSec": 78.09
+        }
+      ]
+    },
+    {
+      "id": "upper_back_stretch",
+      "code": "H3",
+      "zhName": "站立上背抱树",
+      "tier": "heavy",
+      "skeleton": "stretch3",
+      "posture": "standing",
+      "postureLabel": "站立",
+      "audioFile": "assets/audio/upper_back_stretch.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "weak",
+        "label": "弱",
+        "summary": "组合胸背牵伸干预支持；单次 3×12s=36s 达 ACSM 下限，建议日累计",
+        "citations": [
+          "Kang et al., 2021",
+          "Garber et al., 2011 (ACSM)"
+        ]
+      },
+      "contraindication": "肩关节前向不稳/脱位史避免过度外展外旋",
+      "visual": {
+        "type": "gif",
+        "gif": "assets/gifs/shoulder_2.gif",
+        "jsdelivrEndpoint": "/api/en/muscles/upper-back.json",
+        "exactMatch": "upper back stretch",
+        "peakFrameHint": 0.5
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 23.89,
+        "practiceStartSec": 24.39,
+        "bellDoneAtSec": 83.74,
+        "completeCueStartSec": 84.09,
+        "totalSec": 87.65
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 7.21,
+          "cardSwitchAtSec": 0.0,
+          "text": "站起来，双臂在胸前伸直，双手交扣，掌心朝外推。"
+        },
+        {
+          "step": 2,
+          "startSec": 8.71,
+          "endSec": 18.51,
+          "cardSwitchAtSec": 8.36,
+          "text": "呼气把掌心推远，上背微微拱起，感觉两片肩胛骨向两边打开。"
+        },
+        {
+          "step": 3,
+          "startSec": 20.01,
+          "endSec": 23.39,
+          "cardSwitchAtSec": 19.66,
+          "text": "肩膀下沉远离耳朵，别弯腰。"
+        }
+      ],
+      "phases": [
+        {
+          "set": 1,
+          "kind": "move",
+          "startSec": 24.39,
+          "endSec": 27.84
+        },
+        {
+          "set": 1,
+          "kind": "hold",
+          "startSec": 27.84,
+          "endSec": 39.84
+        },
+        {
+          "set": 1,
+          "kind": "relax",
+          "startSec": 39.84,
+          "endSec": 42.04
+        },
+        {
+          "set": 1,
+          "kind": "rest",
+          "startSec": 42.04,
+          "endSec": 44.04
+        },
+        {
+          "set": 2,
+          "kind": "move",
+          "startSec": 44.04,
+          "endSec": 47.69
+        },
+        {
+          "set": 2,
+          "kind": "hold",
+          "startSec": 47.69,
+          "endSec": 59.69
+        },
+        {
+          "set": 2,
+          "kind": "relax",
+          "startSec": 59.69,
+          "endSec": 61.89
+        },
+        {
+          "set": 2,
+          "kind": "rest",
+          "startSec": 61.89,
+          "endSec": 63.89
+        },
+        {
+          "set": 3,
+          "kind": "move",
+          "startSec": 63.89,
+          "endSec": 67.54
+        },
+        {
+          "set": 3,
+          "kind": "hold",
+          "startSec": 67.54,
+          "endSec": 79.54
+        },
+        {
+          "set": 3,
+          "kind": "relax",
+          "startSec": 79.54,
+          "endSec": 81.74
+        },
+        {
+          "set": 3,
+          "kind": "rest",
+          "startSec": 81.74,
+          "endSec": 83.74
+        }
+      ]
+    },
+    {
+      "id": "wrist_flexor_stretch",
+      "code": "H4",
+      "zhName": "站立腕屈肌拉伸",
+      "tier": "heavy",
+      "skeleton": "stretch_bilateral2",
+      "posture": "standing",
+      "postureLabel": "站立",
+      "audioFile": "assets/audio/wrist_flexor_stretch.mp3",
+      "optionalCountAudioFile": null,
+      "evidence": {
+        "grade": "weak",
+        "label": "弱",
+        "summary": "无症状打字者预防证据有限；左右各 1 组 × 20s 温和牵伸",
+        "citations": [
+          "Ballestero-Pérez et al., 2017",
+          "Gelberman et al., 1981"
+        ]
+      },
+      "contraindication": "腕管综合征者不做；麻木刺痛立即停止",
+      "visual": {
+        "type": "gif",
+        "gif": "assets/gifs/finger_1.gif",
+        "jsdelivrEndpoint": "/api/en/muscles/forearms.json",
+        "exactMatch": "side wrist pull stretch",
+        "peakFrameHint": 0.5
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 21.73,
+        "practiceStartSec": 22.23,
+        "bellDoneAtSec": 77.73,
+        "completeCueStartSec": 78.08,
+        "totalSec": 81.64
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 9.09,
+          "cardSwitchAtSec": 0.0,
+          "text": "站起来，一侧手臂向前伸直，手肘不要弯，另一只手把四指向回轻轻扳。"
+        },
+        {
+          "step": 2,
+          "startSec": 10.59,
+          "endSec": 16.58,
+          "cardSwitchAtSec": 10.24,
+          "text": "感觉掌心到小臂内侧被拉长，温和酸胀就够。"
+        },
+        {
+          "step": 3,
+          "startSec": 18.08,
+          "endSec": 21.23,
+          "cardSwitchAtSec": 17.73,
+          "text": "手指发麻就立刻松手，不要猛掰。"
+        }
+      ],
+      "phases": [
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "move",
+          "startSec": 22.23,
+          "endSec": 25.68
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "hold",
+          "startSec": 25.68,
+          "endSec": 45.68
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "relax",
+          "startSec": 45.68,
+          "endSec": 47.88
+        },
+        {
+          "set": 1,
+          "side": "right",
+          "kind": "rest",
+          "startSec": 47.88,
+          "endSec": 49.88
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "move",
+          "startSec": 49.88,
+          "endSec": 53.53
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "hold",
+          "startSec": 53.53,
+          "endSec": 73.53
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "relax",
+          "startSec": 73.53,
+          "endSec": 75.73
+        },
+        {
+          "set": 2,
+          "side": "left",
+          "kind": "rest",
+          "startSec": 75.73,
+          "endSec": 77.73
+        }
+      ]
+    },
+    {
+      "id": "calf_raise",
+      "code": "H5",
+      "zhName": "站立提踵",
+      "tier": "heavy",
+      "skeleton": "rhythmic15",
+      "posture": "standing",
+      "postureLabel": "站立（可扶桌）",
+      "audioFile": "assets/audio/calf_raise.mp3",
+      "optionalCountAudioFile": "assets/audio/calf_raise_count.mp3",
+      "evidence": {
+        "grade": "weak",
+        "label": "弱",
+        "summary": "机制基于小腿骨骼肌静脉泵促进下肢静脉回流（专家意见）",
+        "citations": [
+          "Bolton et al., 2019"
+        ]
+      },
+      "contraindication": "平衡差者扶稳；静脉溃疡/血栓史慎做",
+      "visual": {
+        "type": "gif",
+        "gif": "assets/gifs/leg_1.gif",
+        "jsdelivrEndpoint": "/api/en/muscles/calves.json",
+        "exactMatch": "bodyweight standing calf raise",
+        "peakFrameHint": 0.5
+      },
+      "peakFrameHint": 0.5,
+      "timeline": {
+        "bellStartAtSec": 0.0,
+        "introStartSec": 0.5,
+        "readyBellAtSec": 18.7,
+        "practiceStartSec": 19.2,
+        "bellDoneAtSec": 79.2,
+        "completeCueStartSec": 79.55,
+        "totalSec": 83.11
+      },
+      "introCues": [
+        {
+          "step": 1,
+          "startSec": 0.5,
+          "endSec": 4.84,
+          "cardSwitchAtSec": 0.0,
+          "text": "站起来，指尖轻扶桌沿稳住重心。"
+        },
+        {
+          "step": 2,
+          "startSec": 6.34,
+          "endSec": 12.55,
+          "cardSwitchAtSec": 5.99,
+          "text": "前脚掌发力，慢慢把脚跟抬到最高，再慢慢放下。"
+        },
+        {
+          "step": 3,
+          "startSec": 14.05,
+          "endSec": 18.2,
+          "cardSwitchAtSec": 13.7,
+          "text": "抬两秒落两秒，慢一点，不要弹。"
+        }
+      ],
+      "phases": [
+        {
+          "rep": 1,
+          "kind": "raise",
+          "startSec": 19.2,
+          "endSec": 21.2
+        },
+        {
+          "rep": 1,
+          "kind": "lower",
+          "startSec": 21.2,
+          "endSec": 23.2
+        },
+        {
+          "rep": 2,
+          "kind": "raise",
+          "startSec": 23.2,
+          "endSec": 25.2
+        },
+        {
+          "rep": 2,
+          "kind": "lower",
+          "startSec": 25.2,
+          "endSec": 27.2
+        },
+        {
+          "rep": 3,
+          "kind": "raise",
+          "startSec": 27.2,
+          "endSec": 29.2
+        },
+        {
+          "rep": 3,
+          "kind": "lower",
+          "startSec": 29.2,
+          "endSec": 31.2
+        },
+        {
+          "rep": 4,
+          "kind": "raise",
+          "startSec": 31.2,
+          "endSec": 33.2
+        },
+        {
+          "rep": 4,
+          "kind": "lower",
+          "startSec": 33.2,
+          "endSec": 35.2
+        },
+        {
+          "rep": 5,
+          "kind": "raise",
+          "startSec": 35.2,
+          "endSec": 37.2
+        },
+        {
+          "rep": 5,
+          "kind": "lower",
+          "startSec": 37.2,
+          "endSec": 39.2
+        },
+        {
+          "rep": 6,
+          "kind": "raise",
+          "startSec": 39.2,
+          "endSec": 41.2
+        },
+        {
+          "rep": 6,
+          "kind": "lower",
+          "startSec": 41.2,
+          "endSec": 43.2
+        },
+        {
+          "rep": 7,
+          "kind": "raise",
+          "startSec": 43.2,
+          "endSec": 45.2
+        },
+        {
+          "rep": 7,
+          "kind": "lower",
+          "startSec": 45.2,
+          "endSec": 47.2
+        },
+        {
+          "rep": 8,
+          "kind": "raise",
+          "startSec": 47.2,
+          "endSec": 49.2
+        },
+        {
+          "rep": 8,
+          "kind": "lower",
+          "startSec": 49.2,
+          "endSec": 51.2
+        },
+        {
+          "rep": 9,
+          "kind": "raise",
+          "startSec": 51.2,
+          "endSec": 53.2
+        },
+        {
+          "rep": 9,
+          "kind": "lower",
+          "startSec": 53.2,
+          "endSec": 55.2
+        },
+        {
+          "rep": 10,
+          "kind": "raise",
+          "startSec": 55.2,
+          "endSec": 57.2
+        },
+        {
+          "rep": 10,
+          "kind": "lower",
+          "startSec": 57.2,
+          "endSec": 59.2
+        },
+        {
+          "rep": 11,
+          "kind": "raise",
+          "startSec": 59.2,
+          "endSec": 61.2
+        },
+        {
+          "rep": 11,
+          "kind": "lower",
+          "startSec": 61.2,
+          "endSec": 63.2
+        },
+        {
+          "rep": 12,
+          "kind": "raise",
+          "startSec": 63.2,
+          "endSec": 65.2
+        },
+        {
+          "rep": 12,
+          "kind": "lower",
+          "startSec": 65.2,
+          "endSec": 67.2
+        },
+        {
+          "rep": 13,
+          "kind": "raise",
+          "startSec": 67.2,
+          "endSec": 69.2
+        },
+        {
+          "rep": 13,
+          "kind": "lower",
+          "startSec": 69.2,
+          "endSec": 71.2
+        },
+        {
+          "rep": 14,
+          "kind": "raise",
+          "startSec": 71.2,
+          "endSec": 73.2
+        },
+        {
+          "rep": 14,
+          "kind": "lower",
+          "startSec": 73.2,
+          "endSec": 75.2
+        },
+        {
+          "rep": 15,
+          "kind": "raise",
+          "startSec": 75.2,
+          "endSec": 77.2
+        },
+        {
+          "rep": 15,
+          "kind": "lower",
+          "startSec": 77.2,
+          "endSec": 79.2
+        }
       ]
     }
-  ],
-  "exercises": {
-    "waist_1": {
-      "id": "waist_1",
-      "domainId": "waist",
-      "domainName": "腰酸",
-      "zhName": "站立交扣上举侧腰拉伸",
-      "postureTag": "推椅站立",
-      "gifId": "waist_1",
-      "endpoints": [
-        "/api/en/categories/stretching.json",
-        "/api/en/muscles/spine.json",
-        "/api/en/muscles/lats.json"
-      ],
-      "exactNames": [
-        "dynamic back stretch",
-        "standing lateral stretch",
-        "standing side stretch"
-      ],
-      "timeline": {
-        "step2At": 7.55,
-        "step3At": 14.37,
-        "onboardingSec": 19.65,
-        "practiceEndSec": 50.05,
-        "totalSec": 53.84
-      },
-      "practice": {
-        "mode": "hold",
-        "unilateral": true,
-        "reps": 2,
-        "moveSec": 4,
-        "holdSec": 8,
-        "relaxSec": 3.2
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 起立准备",
-          "title": "推开椅子站直，双手十指交扣举过头顶",
-          "detail": "双脚与肩同宽踩稳工位旁地面，手臂向上自然伸展，先把久坐塌陷的脊柱向上拔长。"
-        },
-        {
-          "tag": "2 / 3 · 发力与酸胀点",
-          "title": "呼气向一侧慢慢弯腰，拉开对侧肋骨与腰眼",
-          "detail": "顺着示范轨迹侧倾躯干，直到侧面肋骨下方至腰际出现温和的牵拉酸胀感，定格保持 8 秒。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "骨盆稳在正中别扭胯，双肩放松别耸起",
-          "detail": "身体像夹在两块玻璃之间纯侧向弯曲，不要往前塌腰，左右两侧各做 1 组深度拉伸。"
-        }
-      ]
-    },
-    "waist_2": {
-      "id": "waist_2",
-      "domainId": "waist",
-      "domainName": "腰酸",
-      "zhName": "站立骨盆后倾松解下腰",
-      "postureTag": "推椅站立",
-      "gifId": "waist_2",
-      "endpoints": [
-        "/api/en/categories/stretching.json",
-        "/api/en/muscles/spine.json",
-        "/api/en/muscles/abs.json"
-      ],
-      "exactNames": [
-        "standing pelvic tilt",
-        "spine stretch"
-      ],
-      "timeline": {
-        "step2At": 6.55,
-        "step3At": 13.45,
-        "onboardingSec": 22.24,
-        "practiceEndSec": 52.64,
-        "totalSec": 56.43
-      },
-      "practice": {
-        "mode": "hold",
-        "unilateral": false,
-        "reps": 2,
-        "moveSec": 4,
-        "holdSec": 8,
-        "relaxSec": 3.2
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 起立准备",
-          "title": "推开椅子站到桌旁，双脚分开膝盖微弯",
-          "detail": "双手轻轻叉在腰胯两侧骨头上，上半身保持自然直立，卸掉久坐腰椎间盘的垂直挤压。"
-        },
-        {
-          "tag": "2 / 3 · 发力与酸胀点",
-          "title": "呼气轻收小腹，把尾骨轻轻往前卷平下腰",
-          "detail": "感受原本僵硬反弓的下腰背被温柔推平拉长，深层腰方肌与竖脊肌逐渐松开。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "动作幅度小而轻柔，切忌憋气或猛顶胯部",
-          "detail": "只动骨盆和下腰段，胸口与肩膀保持放松不动，定格期间保持顺畅呼吸。"
-        }
-      ]
-    },
-    "shoulder_1": {
-      "id": "shoulder_1",
-      "domainId": "shoulder",
-      "domainName": "肩周疼",
-      "zhName": "站立扶头颈侧斜方肌拉伸",
-      "postureTag": "推椅站立",
-      "gifId": "shoulder_1",
-      "endpoints": [
-        "/api/en/muscles/levator-scapulae.json",
-        "/api/en/categories/stretching.json"
-      ],
-      "exactNames": [
-        "side push neck stretch",
-        "neck side stretch"
-      ],
-      "timeline": {
-        "step2At": 7.85,
-        "step3At": 17.09,
-        "onboardingSec": 23.14,
-        "practiceEndSec": 53.54,
-        "totalSec": 57.33
-      },
-      "practice": {
-        "mode": "hold",
-        "unilateral": true,
-        "reps": 2,
-        "moveSec": 4,
-        "holdSec": 8,
-        "relaxSec": 3.2
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 起立准备",
-          "title": "推开椅子站直，一手越过头顶轻搭对侧耳上方",
-          "detail": "双脚站稳，另一只手臂自然垂在身侧并主动往下沉肩，下巴微收不仰头。"
-        },
-        {
-          "tag": "2 / 3 · 发力与酸胀点",
-          "title": "呼气用手掌轻带头偏向同侧肩，拉通脖根至肩头",
-          "detail": "借助手掌自然重量轻轻引导，感受对侧脖子根部到肩峰连线（上斜方肌）温和酸胀。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "对侧肩膀千万别跟着耸起，严禁用力硬掰脖子",
-          "detail": "只拉到舒适微酸的程度即可，若手指有发麻感立即减小幅度，左右两侧各做 1 次。"
-        }
-      ]
-    },
-    "shoulder_2": {
-      "id": "shoulder_2",
-      "domainId": "shoulder",
-      "domainName": "肩周疼",
-      "zhName": "站立前推展背松解肩胛缝",
-      "postureTag": "推椅站立",
-      "gifId": "shoulder_2",
-      "endpoints": [
-        "/api/en/muscles/upper-back.json",
-        "/api/en/categories/stretching.json"
-      ],
-      "exactNames": [
-        "upper back stretch",
-        "above head chest stretch"
-      ],
-      "timeline": {
-        "step2At": 6.06,
-        "step3At": 12.99,
-        "onboardingSec": 20.72,
-        "practiceEndSec": 51.12,
-        "totalSec": 54.91
-      },
-      "practice": {
-        "mode": "hold",
-        "unilateral": false,
-        "reps": 2,
-        "moveSec": 4,
-        "holdSec": 8,
-        "relaxSec": 3.2
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 起立准备",
-          "title": "推开椅子站到桌旁，双手在胸前十指交扣",
-          "detail": "翻转掌心朝向正前方（或双臂前伸交扣），双膝微松，准备把紧缩的肩背推展开。"
-        },
-        {
-          "tag": "2 / 3 · 发力与酸胀点",
-          "title": "呼气双臂向前推远并微拱上背，拉开肩胛骨缝",
-          "detail": "想象怀抱一棵大树，把两片肩胛骨向左右两侧推开，精准释放膏肓区与肩周后侧酸痛。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "肩膀往下沉远离耳朵，靠胸椎后拱而非弯下腰",
-          "detail": "定格保持时把气深深吸进后背肩胛骨之间，每次呼气让后背再松开一分。"
-        }
-      ]
-    },
-    "finger_1": {
-      "id": "finger_1",
-      "domainId": "finger",
-      "domainName": "手指僵硬",
-      "zhName": "站立伸臂扳五指屈肌牵伸",
-      "postureTag": "推椅站立",
-      "gifId": "finger_1",
-      "endpoints": [
-        "/api/en/muscles/forearms.json",
-        "/api/en/categories/stretching.json"
-      ],
-      "exactNames": [
-        "side wrist pull stretch",
-        "wrist ulnar deviator and extensor stretch"
-      ],
-      "timeline": {
-        "step2At": 8.39,
-        "step3At": 16.21,
-        "onboardingSec": 24.5,
-        "practiceEndSec": 54.9,
-        "totalSec": 58.69
-      },
-      "practice": {
-        "mode": "hold",
-        "unilateral": true,
-        "reps": 2,
-        "moveSec": 4,
-        "holdSec": 8,
-        "relaxSec": 3.2
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 起立准备",
-          "title": "推开椅子站立，一侧手臂平举伸直，另一手包住五指",
-          "detail": "离开鼠标键盘站直，前伸手臂手肘完全打直，对侧手掌包住手指（尽量连同大拇指侧一起带住）。"
-        },
-        {
-          "tag": "2 / 3 · 发力与酸胀点",
-          "title": "呼气把五指缓慢往回轻扳，拉通掌心手指根与小臂",
-          "detail": "精准牵拉长时间敲键盘蜷缩的指屈肌腱与腕管筋膜，手掌心到小臂有清晰酸胀感即为到位。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "前伸手臂手肘必须保持伸直，切忌屈肘泄力或暴力猛掰",
-          "detail": "屈肘会让牵伸效果减半；保持温和持续牵拉 8 秒后换另一只手。"
-        }
-      ]
-    },
-    "finger_2": {
-      "id": "finger_2",
-      "domainId": "finger",
-      "domainName": "手指僵硬",
-      "zhName": "站立五指张握与双腕环绕",
-      "postureTag": "推椅站立",
-      "gifId": "finger_2",
-      "endpoints": [
-        "/api/en/muscles/forearms.json"
-      ],
-      "exactNames": [
-        "wrist circles"
-      ],
-      "timeline": {
-        "step2At": 8.11,
-        "step3At": 16.68,
-        "onboardingSec": 23.46,
-        "practiceEndSec": 49.86,
-        "totalSec": 53.65
-      },
-      "practice": {
-        "mode": "rhythmic",
-        "unilateral": false,
-        "reps": 6,
-        "moveSec": 2.2,
-        "holdSec": 0,
-        "relaxSec": 2.2
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 起立准备",
-          "title": "站到工位旁放下键鼠，双手前伸先张开五指再轻握",
-          "detail": "双肩自然下沉，双臂抬至胸腹前侧，先将十根手指尽量向四周撑开唤醒指间关节。"
-        },
-        {
-          "tag": "2 / 3 · 发力与酸胀点",
-          "title": "跟随画面慢速转动手腕画最大圆圈，滑润腱鞘关节液",
-          "detail": "前半程顺时针慢画 3 大圈，后半程逆时针慢画 3 大圈，带走手指与手腕的干涩僵硬感。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "稳住小臂不乱晃，画圈越慢越圆润滑效果越好",
-          "detail": "不要图快乱甩手腕，让腕关节在无痛范围内走满 360 度完整圆弧。"
-        }
-      ]
-    },
-    "leg_1": {
-      "id": "leg_1",
-      "domainId": "leg",
-      "domainName": "腿僵硬",
-      "zhName": "站立扶桌双脚慢速提踵",
-      "postureTag": "扶桌站立",
-      "gifId": "leg_1",
-      "endpoints": [
-        "/api/en/muscles/calves.json"
-      ],
-      "exactNames": [
-        "bodyweight standing calf raise",
-        "standing calf raise"
-      ],
-      "timeline": {
-        "step2At": 6.57,
-        "step3At": 15.68,
-        "onboardingSec": 22.36,
-        "practiceEndSec": 48.76,
-        "totalSec": 52.55
-      },
-      "practice": {
-        "mode": "rhythmic",
-        "unilateral": false,
-        "reps": 6,
-        "moveSec": 2.2,
-        "holdSec": 0,
-        "relaxSec": 2.2
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 起立准备",
-          "title": "起身站到椅子旁，指尖轻扶桌沿稳住身体重心",
-          "detail": "双脚与髋同宽平行站立，脚尖朝向正前方，膝盖保持自然伸直但不死锁。"
-        },
-        {
-          "tag": "2 / 3 · 发力与酸胀点",
-          "title": "前脚掌发力把脚后跟推到最高点，挤压小腿静脉回流",
-          "detail": "小腿比目鱼肌被称为人体「第二心脏」，顶峰收紧瞬间能强力把下肢淤积静脉血泵回上半身。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "落跟必须有控制地慢放，严禁借惯性快速弹跳砸地",
-          "detail": "上抬 2 秒、慢落 2 秒匀速完成 6 次，做完小腿立刻轻快不发胀。"
-        }
-      ]
-    },
-    "leg_2": {
-      "id": "leg_2",
-      "domainId": "leg",
-      "domainName": "腿僵硬",
-      "zhName": "站立扶桌弓步小腿后侧牵伸",
-      "postureTag": "扶桌站立",
-      "gifId": "leg_2",
-      "endpoints": [
-        "/api/en/muscles/calves.json",
-        "/api/en/categories/stretching.json"
-      ],
-      "exactNames": [
-        "calf push stretch with hands against wall",
-        "standing gastrocnemius calf stretch"
-      ],
-      "timeline": {
-        "step2At": 7.67,
-        "step3At": 14.8,
-        "onboardingSec": 23.22,
-        "practiceEndSec": 53.62,
-        "totalSec": 57.41
-      },
-      "practice": {
-        "mode": "hold",
-        "unilateral": true,
-        "reps": 2,
-        "moveSec": 4,
-        "holdSec": 8,
-        "relaxSec": 3.2
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 起立准备",
-          "title": "起身双手扶稳办公桌沿，一脚向后迈开呈前后弓步",
-          "detail": "前腿屈膝支撑，后腿完全伸直，两脚脚尖都朝向正前方（像示范推墙一样双手扶桌即可）。"
-        },
-        {
-          "tag": "2 / 3 · 发力与酸胀点",
-          "title": "重心缓慢前移，后脚跟死死踩实地面拉开小腿肚",
-          "detail": "感受后方伸直腿的小腿肚到跟腱被深层拉长，彻底缓解久坐膝窝与小腿后侧紧缩僵硬。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "后脚跟全程紧贴地面不抬起，后脚尖不要外八字撇开",
-          "detail": "保持定格深呼吸 8 秒后前后换腿，左右腿各拉伸 1 次。"
-        }
-      ]
-    },
-    "eye_1": {
-      "id": "eye_1",
-      "domainId": "eye",
-      "domainName": "眼睛干涩",
-      "zhName": "坐姿六米远眺与完全眨眼",
-      "postureTag": "原位坐姿",
-      "gifId": null,
-      "endpoints": [],
-      "exactNames": [],
-      "eyePrompt": "请把视线移向 6 米外窗外或房间最远处 · 每隔几秒慢速完全闭眼一次",
-      "timeline": {
-        "step2At": 11.78,
-        "step3At": 18.24,
-        "onboardingSec": 26.94,
-        "practiceEndSec": 48.94,
-        "totalSec": 52.78
-      },
-      "practice": {
-        "mode": "eye",
-        "unilateral": false,
-        "reps": 1,
-        "moveSec": 22,
-        "holdSec": 0,
-        "relaxSec": 0
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 坐姿准备",
-          "title": "无需起身，后背靠稳椅背沉肩，准备移开盯屏幕的视线",
-          "detail": "盯代码时眨眼频率会骤降 60%，现在找一个窗外或房间最远处（6 米以外）的目标。"
-        },
-        {
-          "tag": "2 / 3 · 放松要点",
-          "title": "凝视远处松开睫状肌，配合慢速「完全闭眼」刷新泪膜",
-          "detail": "看远的同时，每隔 4 秒轻轻把上下眼皮完全合拢停半秒再睁开，把泪液均匀涂满角膜。"
-        },
-        {
-          "tag": "3 / 3 · 贴心提示",
-          "title": "接下来 22 秒请别盯屏幕，建议点右上角小喇叭听结束铃声",
-          "detail": "如果保持静音也没关系，用眼角余光看到卡片变绿打勾时再把视线收回屏幕即可。"
-        }
-      ]
-    },
-    "eye_2": {
-      "id": "eye_2",
-      "domainId": "eye",
-      "domainName": "眼睛干涩",
-      "zhName": "坐姿搓热掌心闭眼温敷",
-      "postureTag": "原位坐姿",
-      "gifId": null,
-      "endpoints": [],
-      "exactNames": [],
-      "eyePrompt": "请闭上双眼 · 将搓热的掌心呈碗状虚扣在眼眶上静享温敷",
-      "timeline": {
-        "step2At": 8.51,
-        "step3At": 15.32,
-        "onboardingSec": 23.72,
-        "practiceEndSec": 45.72,
-        "totalSec": 49.56
-      },
-      "practice": {
-        "mode": "eye",
-        "unilateral": false,
-        "reps": 1,
-        "moveSec": 22,
-        "holdSec": 0,
-        "relaxSec": 0
-      },
-      "steps": [
-        {
-          "tag": "1 / 3 · 搓热双掌",
-          "title": "无需起身，现在把双手掌心快速对搓直到明显发热",
-          "detail": "手肘可以轻轻支在办公桌面上省力，通过掌心摩擦产生舒适的自然温热感。"
-        },
-        {
-          "tag": "2 / 3 · 闭眼温敷",
-          "title": "轻轻闭眼，双手拢成小碗虚扣在眼眶四周隔绝光线",
-          "detail": "让干涩发胀的双眼完全浸在黑暗与掌心余温里，配合缓慢深呼吸松弛眼轮匝肌。"
-        },
-        {
-          "tag": "3 / 3 · 避坑红线",
-          "title": "掌心悬空虚扣在眉弓与颧骨上，千万不要直接按压眼球",
-          "detail": "建议点开右上角小喇叭，闭眼静享 22 秒，听到柔和完成提示音后再缓缓睁眼。"
-        }
-      ]
-    }
-  }
+  ]
 }

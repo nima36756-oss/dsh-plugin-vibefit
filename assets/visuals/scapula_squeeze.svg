@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 320" width="360" height="320" fill="none">
+  <style>
+    .bg-halo {
+      fill: #F0FDFA;
+    }
+    .spine-line {
+      stroke: #CBD5E1;
+      stroke-width: 2;
+      stroke-dasharray: 4 4;
+    }
+    /* 6.0s isometric cycle: 5.0s medial + slight downward depression squeeze, 1.0s release */
+    @keyframes leftScapGlide {
+      0% { transform: translate(0px, 0px); }
+      12%, 82% { transform: translate(13px, 4px); }
+      95%, 100% { transform: translate(0px, 0px); }
+    }
+    @keyframes rightScapGlide {
+      0% { transform: translate(0px, 0px); }
+      12%, 82% { transform: translate(-13px, 4px); }
+      95%, 100% { transform: translate(0px, 0px); }
+    }
+    @keyframes squeezeGlow {
+      0% { opacity: 0.2; }
+      12%, 82% { opacity: 1; }
+      95%, 100% { opacity: 0.2; }
+    }
+    .scap-left {
+      animation: leftScapGlide 6s ease-in-out infinite;
+    }
+    .scap-right {
+      animation: rightScapGlide 6s ease-in-out infinite;
+    }
+    .active-cue {
+      animation: squeezeGlow 6s ease-in-out infinite;
+    }
+    svg[data-phase="relax"] .scap-left,
+    svg[data-phase="relax"] .scap-right {
+      animation: none;
+      transform: translate(0px, 0px);
+    }
+    svg[data-phase="contract"] .scap-left {
+      animation: none;
+      transform: translate(13px, 4px);
+    }
+    svg[data-phase="contract"] .scap-right {
+      animation: none;
+      transform: translate(-13px, 4px);
+    }
+    svg[data-phase="relax"] .active-cue {
+      animation: none;
+      opacity: 0.2;
+    }
+    svg[data-phase="contract"] .active-cue {
+      animation: none;
+      opacity: 1;
+    }
+    .label {
+      font-family: 'Inter', 'Noto Sans CJK SC', -apple-system, sans-serif;
+      font-size: 12px;
+      font-weight: 600;
+      fill: #0F766E;
+    }
+    .sub-label {
+      font-family: 'Inter', 'Noto Sans CJK SC', -apple-system, sans-serif;
+      font-size: 11px;
+      fill: #64748B;
+    }
+  </style>
+
+  <!-- Soft Porcelain Halo -->
+  <circle cx="180" cy="150" r="118" class="bg-halo" />
+
+  <!-- Head & Neck (Seated Rear View) -->
+  <circle cx="180" cy="70" r="24" fill="#FFFFFF" stroke="#1E293B" stroke-width="3" />
+  <rect x="169" y="92" width="22" height="22" rx="6" fill="#F1F5F9" stroke="#334155" stroke-width="2.5" />
+
+  <!-- Upper Back & Relaxed Hanging Arms Silhouette -->
+  <path
+    d="M 104 138 C 104 120 128 112 180 112 C 232 112 256 120 256 138 L 264 236 L 238 236 L 232 164 L 226 248 L 134 248 L 128 164 L 122 236 L 96 236 Z"
+    fill="#FFFFFF"
+    stroke="#334155"
+    stroke-width="3"
+    stroke-linejoin="round"
+  />
+
+  <!-- Chair Back Low Rail -->
+  <rect x="116" y="238" width="128" height="14" rx="7" fill="#E2E8F0" stroke="#64748B" stroke-width="2.5" />
+
+  <!-- Thoracic Spine Midline ("Hold a Pencil" Target Zone) -->
+  <line x1="180" y1="114" x2="180" y2="232" class="spine-line" />
+  <rect x="176" y="138" width="8" height="58" rx="4" fill="#0D9488" class="active-cue" />
+
+  <!-- Left Scapula (Glides Medially & Slightly Down) -->
+  <g class="scap-left">
+    <path
+      d="M 124 134 L 154 138 L 150 192 C 149 198 142 199 138 193 L 122 150 C 120 142 121 135 124 134 Z"
+      fill="#CCFBF1"
+      stroke="#0F766E"
+      stroke-width="2.8"
+      stroke-linejoin="round"
+    />
+  </g>
+
+  <!-- Right Scapula (Glides Medially & Slightly Down) -->
+  <g class="scap-right">
+    <path
+      d="M 236 134 L 206 138 L 210 192 C 211 198 218 199 222 193 L 238 150 C 240 142 239 135 236 134 Z"
+      fill="#CCFBF1"
+      stroke="#0F766E"
+      stroke-width="2.8"
+      stroke-linejoin="round"
+    />
+  </g>
+
+  <!-- Medial Squeeze + Shoulder Depression Arrows -->
+  <g class="active-cue">
+    <!-- Left -> Center -->
+    <line x1="132" y1="164" x2="164" y2="164" stroke="#0D9488" stroke-width="2.8" stroke-linecap="round" />
+    <path d="M 158 159 L 165 164 L 158 169" stroke="#0D9488" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+    <!-- Right -> Center -->
+    <line x1="228" y1="164" x2="196" y2="164" stroke="#0D9488" stroke-width="2.8" stroke-linecap="round" />
+    <path d="M 202 159 L 195 164 L 202 169" stroke="#0D9488" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+
+  <text x="180" y="290" text-anchor="middle" class="label">沉肩向脊柱中间夹紧 · 保持 5s</text>
+  <text x="180" y="308" text-anchor="middle" class="sub-label">像后背夹住一支笔 · 背面示意</text>
+</svg>
