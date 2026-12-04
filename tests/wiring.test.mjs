@@ -1203,12 +1203,15 @@ test('overlay-random-start-dispatches-an-unfinished-move', async () => {
 });
 
 test('overlay-random-start-is-a-no-op-when-everything-is-done', async () => {
+  // The fixture's only exercise is light; four entries fill light's dailyMax,
+  // so nothing is eligible for an automatic pick (R18: light may be redone up
+  // to its dailyMax, then the tier is spent).
   const env = freshClient({
     onStateGet: () =>
       okJson({
         version: 2,
         dayKey: DAY_KEY,
-        completedByTier: { light: ['waist_a'], medium: [], heavy: [] },
+        completedByTier: { light: ['waist_a', 'waist_a', 'waist_a', 'waist_a'], medium: [], heavy: [] },
         lastBreakEndAt: 0,
         isMuted: true,
       }),

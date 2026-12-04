@@ -386,37 +386,25 @@ test('state-get-tolerates-legacy-v1-state-file', async (t) => {
 test('state-put-then-get-roundtrip', async (t) => {
   const { handler, dir, statePath } = await makeStateHandler(t, 'srt');
   const stamp = NOW.getTime() - 12 * 60_000;
+  // The tier lists are a completion log: walk_break twice today (R18 light
+  // re-do) must survive the roundtrip verbatim.
+  const log = TIERS(['walk_break', 'gaze_blink', 'walk_break'], ['chin_tuck'], []);
   const putRes = await handler(
     req(STATE_URL, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        isMuted: false,
-        completedByTier: TIERS(['walk_break'], ['chin_tuck'], []),
-        lastBreakEndAt: stamp,
-      }),
+      body: JSON.stringify({ isMuted: false, completedByTier: log, lastBreakEndAt: stamp }),
     }),
   );
   assert.equal(putRes.status, 204);
 
   const getRes = await handler(req(STATE_URL));
   assert.equal(getRes.status, 200);
-  assert.deepEqual(await getRes.json(), {
-    dayKey: DAY,
-    completedByTier: TIERS(['walk_break'], ['chin_tuck'], []),
-    lastBreakEndAt: stamp,
-    isMuted: false,
-  });
+  assert.deepEqual(await getRes.json(), { dayKey: DAY, completedByTier: log, lastBreakEndAt: stamp, isMuted: false });
 
   // The envelope was persisted atomically: exactly state.json, no temp residue.
   const saved = JSON.parse(await fsp.readFile(statePath, 'utf8'));
-  assert.deepEqual(saved, {
-    version: 2,
-    dayKey: DAY,
-    completedByTier: TIERS(['walk_break'], ['chin_tuck'], []),
-    lastBreakEndAt: stamp,
-    isMuted: false,
-  });
+  assert.deepEqual(saved, { version: 2, dayKey: DAY, completedByTier: log, lastBreakEndAt: stamp, isMuted: false });
   assert.deepEqual(await listDir(dir), ['state.json']);
 });
 
@@ -440,7 +428,7 @@ test('state-put-invalid-400', async (t) => {
     req(STATE_URL, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ completedByTier: TIERS(['walk_break', 'walk_break', 7]) }),
+      body: JSON.stringify({ completedByTier: TIERS(['walk_break', 7]) }),
     }),
   );
   assert.equal(res.status, 400);

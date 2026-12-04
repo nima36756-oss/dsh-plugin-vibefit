@@ -119,8 +119,10 @@ const v2Record = (
   lastBreakEndAt,
   isMuted,
 });
-// Every exercise of the fixture done once.
-const FULL = { light: [L1, L2], medium: [M1, M2], heavy: [H1] };
+// completedByTier is a completion LOG (R18): an id may repeat — light may be
+// done again once every light exercise is done — and the order is the
+// completion order. A day is full at Σ dailyMax = 9 entries (4 / 3 / 2).
+const FULL_LOG = { light: [L1, L2, L1, L2], medium: [M1, M2, M1], heavy: [H1, H1] };
 
 // ── shared drivers ──
 function makeState({ record, dayKey, now } = {}) {
@@ -389,6 +391,46 @@ test('preview-cancels-when-turn-ends', () => {
   assert.equal(r.state.preview.remainingMs, 10 * 1000, 'status events carry no time: the countdown is untouched');
 });
 
+test('preview-cancels-when-page-hidden', () => {
+  // R19: a page hidden during the preview is a silent cancel, mirroring the
+  // turn-end cancel — the countdown must never start a practice (and its
+  // audio) in a background tab. v1's "hidden never triggers" now guards the
+  // whole preview, not only its entrance.
+  const { state: s, enteredAt } = enterPreview();
+  // A redundant "still visible" is not a cancel.
+  let r = step(s, { type: 'visibility', visible: true }, enteredAt + 1000);
+  assert.equal(r.state.viewMode, 'preview');
+  assert.deepEqual(plain(r.effects), []);
+
+  r = step(r.state, { type: 'visibility', visible: false }, enteredAt + 2000);
+  assert.deepEqual(plain(r.effects), [], 'silent: nobody skipped');
+  assert.equal(r.state.viewMode, 'pill');
+  assert.equal(r.state.preview, null);
+  assert.equal(r.state.session, null);
+  assert.equal(r.state.triggeredThisTurn, true, 'the turn stays locked');
+  assert.equal(r.state.visible, false);
+  assert.deepEqual(plain(r.state.record.completedByTier), emptyTiers(), 'no credit');
+
+  // Ticks past the would-be countdown never start a practice while hidden…
+  let cur = r.state;
+  let out;
+  for (let t = enteredAt + 2500; t <= enteredAt + 12000; t += 500) {
+    out = tickTo(cur, t);
+    assert.equal(out.state.viewMode, 'pill');
+    assert.equal(out.state.session, null);
+    assert.equal(starts(out).length, 0);
+    assert.equal(out.effects.length, 0);
+    cur = out.state;
+  }
+  // …and coming back does not resurrect it: the lock holds for the turn.
+  cur = step(cur, { type: 'visibility', visible: true }, enteredAt + 12000).state;
+  for (let t = enteredAt + 12500; t <= enteredAt + 16000; t += 500) {
+    out = tickTo(cur, t);
+    assert.equal(out.state.viewMode, 'pill', 'same turn must not pop twice');
+    cur = out.state;
+  }
+});
+
 test('preview-advances-to-practice-after-10s', () => {
   // 10s without any input → the practice starts (and only then).
   const { state: s, enteredAt } = enterPreview();
@@ -577,21 +619,16 @@ test('gate-lengths-come-from-the-library-policy', () => {
 });
 
 test('hub-manual-start-bypasses-interval-and-quota', () => {
-  // AC-v2-2: inside the 30-minute window and with every quota full the hub
-  // still starts any exercise — only the automatic preview is gated.
-  const record = v2Record({
-    light: [L1, L2, L1, L2],
-    medium: [M1, M2, M1],
-    heavy: [H1, H1],
-    lastBreakEndAt: T0 - 60_000,
-  });
+  // AC-v2-2: inside the 30-minute window and with the day's log full (9/9)
+  // the hub still starts any exercise — only the automatic preview is gated.
+  const record = v2Record({ ...FULL_LOG, lastBreakEndAt: T0 - 60_000 });
   let s = makeState({ record, now: T0 });
   s = hydrate(s, T0).state;
   s = status(s, true, false, T0).state;
   let r;
   for (let t = T0 + 500; t <= T0 + 12_500; t += 500) {
     r = tickTo(s, t);
-    assert.equal(r.state.viewMode, 'pill', 'no preview: inside the interval and nothing eligible');
+    assert.equal(r.state.viewMode, 'pill', 'no preview: inside the interval and the day is full');
     assert.equal(r.effects.length, 0);
     s = r.state;
   }
@@ -608,8 +645,8 @@ test('hub-manual-start-bypasses-interval-and-quota', () => {
   assert.equal(r.state.triggeredThisTurn, true, 'a manual session also consumes the turn lock');
   s = r.state;
 
-  // Completing it is still a break: stamped and persisted exactly once; the
-  // id is already listed, so the list is left alone (dedupe by id).
+  // Completing it is still a break, over quota or not (R18): stamped and
+  // logged exactly once — a third heavy entry the picker then never extends.
   r = tickTo(s, T0 + 73_000); // one jump past bellDoneAtSec
   assert.equal(r.state.viewMode, 'celebrating');
   assert.equal(puts(r).length, 0);
@@ -618,8 +655,9 @@ test('hub-manual-start-bypasses-interval-and-quota', () => {
   assert.equal(r.state.viewMode, 'pill');
   const putFX = puts(r);
   assert.equal(putFX.length, 1, 'exactly one put at the pill return');
-  assert.deepEqual(plain(putFX[0].record.completedByTier.heavy), [H1, H1], 'no duplicate id');
+  assert.deepEqual(plain(putFX[0].record.completedByTier.heavy), [H1, H1, H1], 'the manual over-quota break is logged');
   assert.equal(putFX[0].record.lastBreakEndAt, T0 + 74_000, 'the manual break restarts the interval');
+  assert.equal(core.pickUnfinished(r.state, FIX, () => 0), null, '…and the picker has nothing left to give');
 });
 
 // ═══════════════════════════  practice / approval  ═══════════════════════════
@@ -841,8 +879,8 @@ test('completion-records-tier-and-timestamp', () => {
   assert.equal(puts(r).length, 0);
   s = r.state;
 
-  const returned = crossing + 1000; // past the 850ms window
-  r = tickTo(s, returned);
+  const firstReturn = crossing + 1000; // past the 850ms window
+  r = tickTo(s, firstReturn);
   assert.equal(r.state.viewMode, 'pill');
   const putFX = puts(r);
   assert.equal(putFX.length, 1, 'exactly one put, when the celebration ends');
@@ -852,19 +890,33 @@ test('completion-records-tier-and-timestamp', () => {
       version: 2,
       dayKey: DAY,
       completedByTier: { light: [], medium: [], heavy: [H1] },
-      lastBreakEndAt: returned,
+      lastBreakEndAt: firstReturn,
       isMuted: true,
     },
   );
   assert.deepEqual(plain(r.state.record), plain(putFX[0].record), 'the put carries the state record');
   s = r.state;
 
+  // Doing the same exercise again (the hub ignores the interval): the log
+  // keeps the completion order — a second entry for the same id (R18).
+  s = step(s, { type: 'start', id: H1 }, firstReturn).state;
+  s = tickTo(s, firstReturn + 60_000).state; // past bellDoneAtSec
+  assert.equal(s.viewMode, 'celebrating');
+  const returned = firstReturn + 61_000;
+  r = tickTo(s, returned);
+  assert.equal(r.state.viewMode, 'pill');
+  assert.equal(puts(r).length, 1, 'exactly one put for the second break');
+  assert.deepEqual(plain(puts(r)[0].record.completedByTier.heavy), [H1, H1], 'a re-do is logged, not deduped');
+  assert.equal(puts(r)[0].record.lastBreakEndAt, returned, '…and the interval restarts from this return');
+  s = r.state;
+
   // The stamp is live: the automatic preview stays closed until 30 minutes
-  // after that return. The manual start consumed the turn lock, so end the
-  // turn and let the all-idle hold release it first — the interval is then
-  // the only gate left.
-  s = status(s, false, false, returned).state;
-  s = tickTo(s, returned + 1500).state;
+  // after that return. The manual start consumed the turn lock, which only
+  // an all-idle hold after a running period releases — so run a short turn
+  // first; the interval is then the only gate left.
+  s = status(s, true, false, returned).state; // a turn runs…
+  s = status(s, false, false, returned).state; // …and ends
+  s = tickTo(s, returned + 1500).state; // all-idle > 1s
   assert.equal(s.triggeredThisTurn, false, 'lock released by the idle hold');
   s = status(s, true, false, returned + 1500).state; // a fresh turn
   let last;
@@ -880,6 +932,32 @@ test('completion-records-tier-and-timestamp', () => {
   last = tickTo(last.state, due);
   assert.equal(last.state.viewMode, 'preview', '30:00 after the return → the gate opens again');
   assert.equal(last.state.preview.id, L1, '…with the next eligible exercise, not the heavy one just done');
+});
+
+test('start-during-celebrating-commits-the-finished-break', () => {
+  // A hub start arriving while the completion card is still up must not drop
+  // the break that just finished: it is committed first, then the new
+  // session begins (the log entry is never lost to a quick next start).
+  let s = makeState({ now: T0 });
+  s = hydrate(s, T0).state;
+  s = step(s, { type: 'start', id: L1 }, T0).state;
+  s = tickTo(s, T0 + L1_END_MS + 500).state;
+  assert.equal(s.viewMode, 'celebrating');
+
+  const r = step(s, { type: 'start', id: M1 }, T0 + L1_END_MS + 600);
+  assert.equal(r.state.viewMode, 'practice');
+  assert.equal(r.state.session.id, M1);
+  assert.equal(r.state.session.credited, false, 'a fresh session, not the finished one');
+  assert.deepEqual(plain(starts(r)), [{ to: 'ui', op: 'start', id: M1, elapsedMs: 0 }]);
+  const putFX = puts(r);
+  assert.equal(putFX.length, 1, 'the finished break is committed exactly once');
+  assert.deepEqual(plain(putFX[0].record.completedByTier.light), [L1]);
+  assert.equal(putFX[0].record.lastBreakEndAt, T0 + L1_END_MS + 600, 'it ended when the next break began');
+
+  // …and it is not committed a second time as the new practice runs.
+  const after = tickTo(r.state, T0 + L1_END_MS + 2000);
+  assert.equal(after.state.viewMode, 'practice');
+  assert.equal(puts(after).length, 0);
 });
 
 test('close-during-celebrating-keeps-credit', () => {
@@ -989,13 +1067,18 @@ test('new-turn-force-closes-practice', () => {
 
 test('pick-prefers-light-until-dailyMin', () => {
   // Fewer than dailyMin (2) light breaks done → every draw lands on a light
-  // exercise, whatever the random source would have picked elsewhere.
+  // exercise, whatever the random source would have picked elsewhere — and
+  // an exercise not yet done today always beats doing one again.
   const pick = (tiers, random) => core.pickUnfinished(makeState({ record: v2Record(tiers), now: T0 }), FIX, random);
   for (const random of [() => 0, () => 0.5, () => 0.999]) {
     assert.ok([L1, L2].includes(pick({}, random)), `light pool first (random → ${random()})`);
     assert.equal(pick({ light: [L1] }, random), L2, 'the remaining light exercise');
     assert.equal(pick({ light: [L2] }, random), L1);
   }
+  // A library with a single light exercise still guarantees light its
+  // dailyMin: the only light id is simply done again.
+  const tiny = { ...FIX, tiers: { ...FIX.tiers, light: [L1] } };
+  assert.equal(core.pickUnfinished(makeState({ record: v2Record({ light: [L1] }), now: T0 }), tiny, () => 0), L1, 'light re-do below dailyMin');
 
   // dailyMin reached → the draw moves on: medium first, heavy once medium is done.
   assert.equal(pick({ light: [L1, L2] }, () => 0), M1, 'medium in order');
@@ -1025,10 +1108,42 @@ test('pick-prefers-light-until-dailyMin', () => {
   assert.equal(core.pickUnfinished(makeState({ record: v2Record({ light: [L1, L2] }) }), bare, () => 0), M1);
 });
 
+test('light-redos-fill-the-rest-of-the-day', () => {
+  // R18: once every light exercise is done, light may be done AGAIN (a
+  // random re-do) up to its own dailyMax — but only after medium and heavy
+  // have nothing left to offer, and never while a light exercise is undone.
+  const pickWith = (data) => (tiers, random = () => 0) =>
+    core.pickUnfinished(makeState({ record: v2Record(tiers), now: T0 }), data, random);
+  const pick = pickWith(FIX);
+  const bothMediumDone = { light: [L1, L2], medium: [M1, M2] };
+
+  assert.equal(pick(bothMediumDone), H1, 'heavy still has an undone exercise → no re-do yet');
+  assert.equal(pick({ ...bothMediumDone, heavy: [H1] }), L1, 'heavy done too → a light re-do');
+  assert.equal(pick({ ...bothMediumDone, heavy: [H1] }, () => 0.5), L2, '…which one is the random draw');
+  assert.equal(pick({ ...bothMediumDone, heavy: [H1], light: [L1, L2, L1] }), L1, 'a re-do may repeat an already redone id');
+  assert.equal(pick({ ...bothMediumDone, heavy: [H1], light: [L1, L2, L1, L2] }), null, 'light at dailyMax (4) → nothing left');
+
+  // A library with a third light exercise: an undone light beats any re-do.
+  const wide = {
+    ...FIX,
+    tiers: { ...FIX.tiers, light: [L1, L2, 'palm_warm'] },
+    exercises: [...FIX.exercises, makeEx('palm_warm', 'light', '搓手', 19, 50)],
+  };
+  assert.equal(pickWith(wide)({ ...bothMediumDone, heavy: [H1] }), 'palm_warm', 'undone light first');
+  assert.equal(pickWith(wide)({ ...bothMediumDone, heavy: [H1], light: [L1, L2, 'palm_warm'] }), L1, '…then random re-dos');
+
+  // Through the real flow: completing a light re-do appends to the log.
+  let s = makeState({ record: v2Record({ ...bothMediumDone, heavy: [H1] }) });
+  s = hydrate(s, T0).state;
+  s = step(s, { type: 'start', id: L1 }, T0).state;
+  s = tickTo(s, T0 + 60_000).state;
+  s = tickTo(s, T0 + 61_000).state;
+  assert.deepEqual(plain(s.record.completedByTier.light), [L1, L2, L1], 'the re-do is logged after the earlier completions');
+});
+
 test('quota-boundaries-per-tier', () => {
-  // Review Focus 3. Quota counts are read off the record as-is (an id is
-  // listed once per completion; the synthetic counts below stand in for a
-  // larger library / policy).
+  // Review Focus 3. The log is read as-is; counts beyond what the fixture's
+  // five exercises can produce stand in for a larger library / manual runs.
   const pick = (tiers, random = () => 0) =>
     core.pickUnfinished(makeState({ record: v2Record(tiers), now: T0 }), FIX, random);
 
@@ -1038,16 +1153,32 @@ test('quota-boundaries-per-tier', () => {
   assert.equal(pick({ light: [L1, L2], medium: [M1] }), M2);
   assert.equal(pick({ light: [L1, L2], medium: [M1, M2, M1] }), H1, 'medium = dailyMax (3) → heavy');
   assert.equal(pick({ light: [L1, L2], medium: [M1, M2] }), H1, 'medium pool simply empty → heavy too');
-  assert.equal(pick({ light: [L1, L2], medium: [M1, M2, M1], heavy: [H1] }), null, 'heavy pool empty → nothing eligible');
-  assert.equal(
-    pick({ light: [L1, L2, L1, L2], medium: [M1, M2, M1], heavy: [H1, H1] }),
-    null,
-    'light = 4, medium = 3, heavy = 2 → null',
-  );
   assert.equal(pick({ heavy: [H1, H1] }), L1, 'a full heavy quota never blocks light');
+  assert.equal(pick({ light: [L1, L2, L1, L2] }), M1, 'light at dailyMax (4) with medium undone → medium, never a heavy re-do');
 
-  // 7/7 on the record: the pill hibernates — no preview, no effects at all.
-  const record = v2Record({ light: [L1, L2, L1, L2], medium: [M1, M2, M1], heavy: [H1, H1] });
+  // The literal Review Focus 3 day — light 2 / medium 3 / heavy 2 (7/7) — is
+  // NOT a hard stop under R18: light may be redone up to its own dailyMax.
+  const sevenOfSeven = { light: [L1, L2], medium: [M1, M2, M1], heavy: [H1, H1] };
+  assert.equal(pick(sevenOfSeven), L1, 'light 2 / medium 3 / heavy 2 → a light re-do');
+  assert.equal(pick(sevenOfSeven, () => 0.999), L2);
+  assert.ok([L1, L2].includes(pick({ ...sevenOfSeven, light: [L1, L2, L1] })), '8/9 → still a light re-do');
+  assert.equal(pick({ ...sevenOfSeven, light: [L1, L2, L1, L2] }), null, 'light 4 / medium 3 / heavy 2 → null (9/9)');
+
+  // Σ dailyMax = 9 is a hard stop regardless of the mix: manual runs may
+  // push one tier past its own maximum, and that spends the day's budget.
+  assert.equal(
+    pick({ light: [L1, L2, L1, L2, L1, L2], medium: [M1], heavy: [H1, H1] }),
+    null,
+    '9 entries overall → null although medium is below its dailyMax with an undone id',
+  );
+  assert.equal(
+    pick({ light: [L1, L2, L1, L2, L1, L2], medium: [M1], heavy: [H1] }),
+    M2,
+    '8 entries overall → still an undone medium',
+  );
+
+  // 9/9 on the record: the pill hibernates — no preview, no effects at all.
+  const record = v2Record(FULL_LOG);
   let s = makeState({ record, now: T0 });
   let r = hydrate(s, T0, FIX, record);
   s = r.state;
@@ -1055,16 +1186,16 @@ test('quota-boundaries-per-tier', () => {
   s = r.state;
   for (let t = T0 + 500; t <= T0 + 12_500; t += 500) {
     r = tickTo(s, t);
-    assert.equal(r.effects.length, 0, 'quota full → no effects at all (no preview, no put, no close)');
+    assert.equal(r.effects.length, 0, 'day full → no effects at all (no preview, no put, no close)');
     assert.equal(r.state.viewMode, 'pill');
-    assert.equal(r.state.triggeredThisTurn, false, 'an ineligible turn is not locked: a credit elsewhere may reopen it');
+    assert.equal(r.state.triggeredThisTurn, false, 'an ineligible turn is not locked: a new day reopens it');
     s = r.state;
   }
   assert.equal(core.pickUnfinished(s, FIX, () => 0), null);
 });
 
 test('quota-full-hibernates', () => {
-  const record = v2Record(FULL);
+  const record = v2Record(FULL_LOG); // 9/9: every tier at dailyMax
   let s = makeState({ record, now: T0 });
   let r = hydrate(s, T0, FIX, record);
   s = r.state;
@@ -1080,12 +1211,12 @@ test('quota-full-hibernates', () => {
 });
 
 test('manual-hub-start-works-when-full', () => {
-  const record = v2Record(FULL);
+  const record = v2Record(FULL_LOG);
   let s = makeState({ record, now: T0 });
   let r = hydrate(s, T0, FIX, record);
   s = r.state;
   r = step(s, { type: 'toggle-hub' }, T0);
-  assert.equal(r.state.viewMode, 'hub', 'hub opens even when the quota is full');
+  assert.equal(r.state.viewMode, 'hub', 'hub opens even when the day is full');
   s = r.state;
 
   r = step(s, { type: 'start', id: M2 }, T0 + 1000);
@@ -1444,7 +1575,7 @@ test('pick-unfinished-is-one-random-draw', () => {
   assert.equal(core.pickUnfinished(s, FIX, () => NaN), L1, 'a non-numeric draw falls back to the first of the pool');
   assert.equal(core.pickUnfinished(s, FIX, () => -3), L1, 'so does a negative one');
 
-  const done = makeState({ record: v2Record(FULL), dayKey: DAY, now: T0 });
+  const done = makeState({ record: v2Record(FULL_LOG), dayKey: DAY, now: T0 });
   assert.equal(core.pickUnfinished(done, FIX, () => 0.5), null, 'nothing eligible → null');
   let draws = 0;
   assert.equal(core.pickUnfinished(done, FIX, () => { draws += 1; return 0; }), null);

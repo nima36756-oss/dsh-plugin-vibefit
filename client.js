@@ -14,10 +14,11 @@ window.__ModuleLoader__.load({
     // module produces; `__test` is a test seam nobody calls at runtime.
     //
     // v2 flow: pill ──(AI waiting ≥ 8s ∧ idle ∧ visible ∧ ≥ 30 min since the
-    // last break ∧ something eligible)──▶ preview (10s countdown; any input
-    // or the AI answering cancels) ──▶ practice ──▶ celebrating ──▶ pill,
-    // where the finished break is recorded and the 30-minute interval
-    // restarts. The reducer emits no UI copy of its own.
+    // last break ∧ something eligible)──▶ preview (10s countdown; any input,
+    // the AI answering or the page going hidden cancels) ──▶ practice ──▶
+    // celebrating ──▶ pill, where the finished break is appended to the
+    // day's completion log and the 30-minute interval restarts. The reducer
+    // emits no UI copy of its own.
     // ═════════════════════════════════════════════════════════════════════
 
     // ── product constants (Global Constraints, values verbatim) ──
@@ -147,7 +148,7 @@ window.__ModuleLoader__.load({
       const stored = rekeyForward(normalized, todayKey) ?? normalized;
       return {
         viewMode: 'pill', // 'pill' | 'hub' | 'preview' | 'practice' | 'celebrating'
-        record: stored, // persisted host envelope {version, dayKey, completedByTier, lastBreakEndAt, isMuted}
+        record: stored, // persisted host envelope {version, dayKey, completedByTier (completion log), lastBreakEndAt, isMuted}
         data: null, // exercises library, set by hydrate
         visible: true,
         running: false, // any session running (wiring consolidates the map)
@@ -166,16 +167,20 @@ window.__ModuleLoader__.load({
 
     /**
      * pickUnfinished(S, data, random = Math.random) → id|null
-     * Tier-quota-aware pick among the exercises not done today (dedupe by
-     * id). An exercise is eligible when its id is not listed for its tier
-     * today and that tier's list is still below `dailyMax`.
-     *   1. light below `dailyMin` → a light exercise (so light is guaranteed
-     *      its two breaks a day);
-     *   2. otherwise medium, then heavy;
-     *   3. otherwise light again, while its own quota allows;
-     *   4. nothing eligible → null. (`dailyTargetTotal` is Hub copy only.)
-     * Determinism is injected through `random`: exactly one draw per pick,
-     * consumed only when a pool has something to draw from.
+     * Tier-quota-aware pick for the automatic preview. `completedByTier` is
+     * the day's completion LOG (R18): every entry counts, repeats included.
+     *   1. light below `dailyMin` → a light exercise (light is guaranteed its
+     *      two breaks a day; one not yet done today is preferred, otherwise
+     *      light is simply done again);
+     *   2. otherwise medium, then heavy — strictly exercises not done today,
+     *      while that tier's log is below `dailyMax`;
+     *   3. otherwise light again (not done first, else a re-do) while the
+     *      light log is below `dailyMax`;
+     *   4. nothing eligible → null. Hard stop before all of it: the day's
+     *      budget Σ dailyMax (4 + 3 + 2) is spent.
+     * (`dailyTargetTotal` is Hub copy only.) Determinism is injected through
+     * `random`: exactly one draw per pick, consumed only when a pool has
+     * something to draw from.
      */
     function pickUnfinished(S, data, random = Math.random) {
       if (!data || typeof data !== 'object') return null;
@@ -186,27 +191,41 @@ window.__ModuleLoader__.load({
         const value = quotas?.[tier]?.[key];
         return Number.isFinite(value) && value >= 0 ? value : DEFAULT_QUOTAS[tier][key];
       };
-      const done = S.record.completedByTier;
-      const doneList = (tier) => (Array.isArray(done?.[tier]) ? done[tier] : []);
-      const takeFrom = (tier) => {
-        const listed = doneList(tier);
-        if (listed.length >= quota(tier, 'dailyMax')) return null;
-        const pool = (Array.isArray(tiers[tier]) ? tiers[tier] : []).filter((id) => !listed.includes(id));
-        if (pool.length === 0) return null;
+      const log = S.record.completedByTier;
+      const logged = (tier) => (Array.isArray(log?.[tier]) ? log[tier] : []);
+      const idsOf = (tier) => (Array.isArray(tiers[tier]) ? tiers[tier] : []);
+      const draw = (pool) => {
         const roll = Number(random());
         const index = Number.isFinite(roll) ? Math.floor(roll * pool.length) % pool.length : 0;
         return pool[(index + pool.length) % pool.length];
       };
+      // Exercises of a tier not done today, while the tier's log is below dailyMax.
+      const takeUndone = (tier) => {
+        if (logged(tier).length >= quota(tier, 'dailyMax')) return null;
+        const pool = idsOf(tier).filter((id) => !logged(tier).includes(id));
+        return pool.length === 0 ? null : draw(pool);
+      };
+      // Light additionally: once every light exercise is done, do one again.
+      const takeLight = () => {
+        if (logged('light').length >= quota('light', 'dailyMax')) return null;
+        const ids = idsOf('light');
+        if (ids.length === 0) return null;
+        const undone = ids.filter((id) => !logged('light').includes(id));
+        return draw(undone.length > 0 ? undone : ids);
+      };
 
-      if (doneList('light').length < quota('light', 'dailyMin')) {
-        const id = takeFrom('light');
+      const total = (fn) => TIER_ORDER.reduce((sum, tier) => sum + fn(tier), 0);
+      if (total((tier) => logged(tier).length) >= total((tier) => quota(tier, 'dailyMax'))) return null;
+
+      if (logged('light').length < quota('light', 'dailyMin')) {
+        const id = takeLight();
         if (id) return id;
       }
       for (const tier of ['medium', 'heavy']) {
-        const id = takeFrom(tier);
+        const id = takeUndone(tier);
         if (id) return id;
       }
-      return takeFrom('light');
+      return takeLight();
     }
 
     /**
@@ -249,17 +268,16 @@ window.__ModuleLoader__.load({
     }
 
     // The break is over (the celebration ended, or the finished card was
-    // closed): credit the exercise under its tier — an id is listed once —
-    // stamp when the break ended (the interval is measured from here, the
-    // pill return, not from the hold's last second) and release the session.
-    // One-shot by construction: with the session gone a second call no-ops.
+    // closed): append the exercise to its tier's completion log — every
+    // finished break is one entry, a re-do included (R18) — stamp when the
+    // break ended (the interval is measured from here, the pill return, not
+    // from the hold's last second) and release the session. One-shot by
+    // construction: with the session gone a second call no-ops.
     function finishBreak(s, effects, now) {
       const session = s.session;
       if (!session || !session.credited) return false;
       const ex = findExercise(s.data, session.id);
-      if (TIER_ORDER.includes(ex?.tier) && !s.record.completedByTier[ex.tier].includes(session.id)) {
-        s.record.completedByTier[ex.tier].push(session.id);
-      }
+      if (TIER_ORDER.includes(ex?.tier)) s.record.completedByTier[ex.tier].push(session.id);
       s.record.lastBreakEndAt = now;
       s.session = null;
       effects.push({ to: 'store', op: 'put', record: cloneRecord(s.record) });
@@ -276,7 +294,9 @@ window.__ModuleLoader__.load({
      * source of truth), then to the module constants.
      * Effects: {to:'store',op:'put'} on record changes; {to:'ui',op:'start'}
      * when a practice begins, 'seek' on skip, 'auto-close' when the hold
-     * ends, 'skip-audio' when the user cancels the preview.
+     * ends, 'skip-audio' when the user cancels the preview (an input or the
+     * skip button; a turn that ends or a page that goes hidden cancels
+     * silently).
      */
     function advance(prev, event, opts = {}) {
       if (!prev || typeof prev !== 'object') {
@@ -389,6 +409,13 @@ window.__ModuleLoader__.load({
 
         case 'visibility': {
           s.visible = !!event.visible;
+          // R19: a hidden page cannot answer a preview — drop it the way a
+          // turn that ended does (silent, the turn stays locked) instead of
+          // starting a practice, and its audio, in a background tab.
+          if (!s.visible && s.viewMode === 'preview') {
+            s.viewMode = 'pill';
+            s.preview = null;
+          }
           break;
         }
 
@@ -429,9 +456,11 @@ window.__ModuleLoader__.load({
         case 'start': {
           // Manual hub start: gated by neither quota nor the break interval
           // (AC-7, AC-v2-2), also consumes the turn lock so the same turn
-          // cannot re-pop right after.
+          // cannot re-pop right after. The completion card may still be up —
+          // the finished break is committed before its session is replaced.
           const ex = findExercise(s.data, event.id);
           if (!ex) break;
+          if (s.viewMode === 'celebrating') finishBreak(s, effects, now);
           s.triggeredThisTurn = true;
           startPractice(s, effects, event.id);
           break;

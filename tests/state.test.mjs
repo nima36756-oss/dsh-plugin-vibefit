@@ -141,6 +141,27 @@ test('validate-accepts-empty-and-populated-v2', () => {
   );
 });
 
+test('validate-accepts-completion-log-with-repeated-ids', () => {
+  // R18: completedByTier[tier] is a completion LOG — the same exercise may
+  // be done again (light re-dos), so an id may repeat and the order is the
+  // completion order. Which tier an id belongs to is the library's business
+  // (the reducer files every completion under the exercise's own tier); the
+  // host never reads the library and does not second-guess it.
+  assert.deepEqual(
+    state.validateStateRecord({
+      ...VALID,
+      completedByTier: tiers(['walk_break', 'gaze_blink', 'walk_break'], ['chin_tuck', 'chin_tuck'], ['neck_side_stretch', 'neck_side_stretch']),
+    }),
+    [],
+    'repeats are a valid day',
+  );
+  assert.deepEqual(
+    state.validateStateRecord({ ...VALID, completedByTier: tiers(['walk_break'], ['walk_break']) }),
+    [],
+    'tier membership is not re-checked here',
+  );
+});
+
 test('validate-rejects-legacy-v1-envelope', () => {
   // Reading a v1 file is tolerated, writing one back is not: the PUT gate
   // wants a v2 envelope.
@@ -163,14 +184,17 @@ test('validate-rejects-malformed-completed-by-tier', () => {
     'empty id': tiers(['']),
     'unknown charset': tiers(['Neck Side Stretch']),
     'path-like id': tiers(['../x']),
-    'duplicate id in a tier': tiers(['walk_break', 'walk_break']),
-    'id under two tiers': tiers(['walk_break'], ['walk_break']),
+    'unknown tier key': { light: [], medium: [], heavy: [], foo: ['x'] },
+    'misspelled tier key': { light: [], medium: [], heavy: [], heavi: [] },
+    'stray v1 field inside': { light: [], medium: [], heavy: [], completedDomains: [] },
   };
   for (const [label, completedByTier] of Object.entries(cases)) {
     const errors = withTiers(completedByTier);
     assert.equal(errors.length, 1, `${label} → exactly one error (${errors.join('; ')})`);
     assert.match(errors[0], /completedByTier/, label);
   }
+  // The unknown key is named, so a PUT body can be fixed rather than guessed at.
+  assert.match(withTiers({ light: [], medium: [], heavy: [], foo: ['x'] })[0], /foo/);
 });
 
 test('validate-rejects-bad-last-break-end-at', () => {
@@ -228,17 +252,35 @@ test('put-rejects-oversize', () => {
 });
 
 test('put-rejects-invalid', () => {
-  const result = state.applyPutState(
-    { ...VALID },
-    { completedByTier: tiers(['walk_break', 'walk_break', 7]) },
-    NOW,
-  );
+  const result = state.applyPutState({ ...VALID }, { completedByTier: tiers(['walk_break', 7]) }, NOW);
   assert.equal(result.ok, false);
   assert.equal(result.code, 'invalid');
   assert.ok(Array.isArray(result.errors) && result.errors.length > 0, 'errors is non-empty array');
   assert.match(result.errors.join(' '), /completedByTier/);
   // A bad body never becomes the returned record.
   assert.equal('record' in result, false);
+});
+
+test('put-rejects-unknown-tier-key', () => {
+  // Nothing outside light/medium/heavy is ever persisted — the key is named
+  // in the error.
+  const result = state.applyPutState(
+    { ...VALID },
+    { completedByTier: { light: [], medium: [], heavy: [], foo: ['walk_break'] } },
+    NOW,
+  );
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'invalid');
+  assert.match(result.errors.join(' '), /completedByTier.*foo/);
+});
+
+test('put-keeps-a-completion-log-verbatim', () => {
+  // Repeated ids and their order survive a PUT untouched (the log is the
+  // record of what happened, not a set).
+  const log = tiers(['walk_break', 'gaze_blink', 'walk_break'], ['chin_tuck', 'chin_tuck'], []);
+  const result = state.applyPutState({ ...VALID }, { completedByTier: log }, NOW);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.record.completedByTier, log);
 });
 
 test('put-rejects-non-object-body', () => {
