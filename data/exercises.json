@@ -20,11 +20,11 @@
         "dailyMin": 0,
         "dailyMax": 2
       },
-      "dailyTargetTotal": 7
+      "dailyTargetTotal": 9
     },
     "uiCopy": {
       "pillLabel": "● vibefit",
-      "hubTitleTemplate": "vibefit · 今日 {done}/7"
+      "hubTitleTemplate": "vibefit · 今日 {done}/9"
     }
   },
   "commonAudio": {
@@ -85,7 +85,7 @@
         "svg": null
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 11.43,
         "practiceStartSec": 11.93,
@@ -98,7 +98,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 4.91,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "站起来，离开椅子，在工位旁慢慢走一走。"
         },
         {
@@ -149,7 +149,7 @@
         "blinkIntervalSec": 10
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 13.96,
         "practiceStartSec": 14.46,
@@ -162,7 +162,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 5.17,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "把视线移到六米以外的窗外或房间最远处。"
         },
         {
@@ -215,7 +215,7 @@
         "svg": "visuals/chin_tuck.svg"
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 22.11,
         "practiceStartSec": 22.61,
@@ -228,7 +228,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 8.06,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "坐直，眼睛平视前方，下巴微微往回收，像在夹住下巴。"
         },
         {
@@ -242,7 +242,7 @@
           "step": 3,
           "startSec": 16.35,
           "endSec": 21.61,
-          "cardSwitchAtSec": 16.0,
+          "cardSwitchAtSec": 16,
           "text": "不要低头看地面，是水平往后收，不是往下点。"
         }
       ],
@@ -394,7 +394,7 @@
         "svg": "visuals/scapula_squeeze.svg"
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 20.53,
         "practiceStartSec": 21.03,
@@ -407,7 +407,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 7.84,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "双臂自然放下来，两侧肩胛骨往后往中间夹，像夹住一支笔。"
         },
         {
@@ -576,7 +576,7 @@
         "exhaleSec": 6
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 21.32,
         "practiceStartSec": 21.82,
@@ -589,7 +589,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 7.66,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "一只手放腹部，用鼻子慢慢吸气四秒，感觉手被顶起来。"
         },
         {
@@ -708,7 +708,7 @@
         "svg": null
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 18.03,
         "practiceStartSec": 18.53,
@@ -721,7 +721,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 4.84,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "双手掌心快速对搓，搓到明显发热。"
         },
         {
@@ -780,7 +780,7 @@
         "peakFrameHint": 0.5
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 21.29,
         "practiceStartSec": 21.79,
@@ -793,7 +793,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 5.66,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "站起来，右手越过头顶轻轻搭在左耳上方。"
         },
         {
@@ -897,20 +897,20 @@
         "peakFrameHint": 0.5
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 22.09,
         "practiceStartSec": 22.59,
         "bellDoneAtSec": 78.09,
         "completeCueStartSec": 78.44,
-        "totalSec": 82.0
+        "totalSec": 82
       },
       "introCues": [
         {
           "step": 1,
           "startSec": 0.5,
           "endSec": 6.3,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "双脚与肩同宽站稳，双手十指交扣举过头顶。"
         },
         {
@@ -1015,7 +1015,7 @@
         "peakFrameHint": 0.5
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 23.89,
         "practiceStartSec": 24.39,
@@ -1028,7 +1028,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 7.21,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "站起来，双臂在胸前伸直，双手交扣，掌心朝外推。"
         },
         {
@@ -1149,7 +1149,7 @@
         "peakFrameHint": 0.5
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 21.73,
         "practiceStartSec": 22.23,
@@ -1162,7 +1162,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 9.09,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "站起来，一侧手臂向前伸直，手肘不要弯，另一只手把四指向回轻轻扳。"
         },
         {
@@ -1266,7 +1266,7 @@
         "peakFrameHint": 0.5
       },
       "timeline": {
-        "bellStartAtSec": 0.0,
+        "bellStartAtSec": 0,
         "introStartSec": 0.5,
         "readyBellAtSec": 18.7,
         "practiceStartSec": 19.2,
@@ -1279,7 +1279,7 @@
           "step": 1,
           "startSec": 0.5,
           "endSec": 4.84,
-          "cardSwitchAtSec": 0.0,
+          "cardSwitchAtSec": 0,
           "text": "站起来，指尖轻扶桌沿稳住重心。"
         },
         {

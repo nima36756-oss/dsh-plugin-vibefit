@@ -326,7 +326,7 @@ test('policy matches the global constraints', () => {
     light: { dailyMin: 2, dailyMax: 4 },
     medium: { dailyMin: 0, dailyMax: 3 },
     heavy: { dailyMin: 0, dailyMax: 2 },
-    dailyTargetTotal: 7,
+    dailyTargetTotal: 9,
   });
   assert.ok(isNonEmptyString(policy.uiCopy.pillLabel), 'uiCopy.pillLabel');
   assert.ok(isNonEmptyString(policy.uiCopy.hubTitleTemplate), 'uiCopy.hubTitleTemplate');
