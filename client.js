@@ -2296,7 +2296,9 @@ window.__ModuleLoader__.load({
     /** decodeGif(url, owned, isCancelled, peakHint) → Promise<{frames, plan,
      *  width, height}>; every bitmap lands in `owned` as soon as it exists,
      *  so the caller's cleanup can release a run that is still in flight.
-     *  Rejects with `vibefitStage: 'fetch' | 'decode'` on failure. */
+     *  The decoder handle is closed on every path (success, a failed decode,
+     *  a cancelled run): Chrome caps the live ImageDecoder handles, and one
+     *  is created per exercise. Rejects with `vibefitStage: 'fetch' | 'decode'`. */
     async function decodeGif(url, owned, isCancelled, peakHint) {
       const stageError = (stage, cause) => Object.assign(new Error(cause?.message ? cause.message : String(cause)), { vibefitStage: stage });
       let data;
@@ -2308,8 +2310,9 @@ window.__ModuleLoader__.load({
       } catch (error) {
         throw stageError('fetch', error);
       }
+      let decoder = null;
       try {
-        const decoder = new ImageDecoder({ data, type: 'image/gif' });
+        decoder = new ImageDecoder({ data, type: 'image/gif' });
         // The track (and its frameCount) is readable only once the header is
         // parsed, and Chrome may report no track at all for a GIF (it does
         // for the shipped ones): then the loop simply stops at the decoder's
@@ -2346,6 +2349,8 @@ window.__ModuleLoader__.load({
         return { frames: owned, plan, width, height };
       } catch (error) {
         throw stageError('decode', error);
+      } finally {
+        if (decoder && typeof decoder.close === 'function') decoder.close();
       }
     }
 
@@ -2356,6 +2361,16 @@ window.__ModuleLoader__.load({
       // stage: 'canvas' (decoding) | 'ready' | 'img' (the browser decoder) | 'error'
       const [stage, setStage] = React.useState('canvas');
       const [imgStatus, setImgStatus] = React.useState('loading'); // on the 'img' stage
+      // The overlay keeps ONE media element, so React reuses this instance
+      // when the exercise changes: a new source puts the stage back to
+      // decoding during the render itself (nothing of the previous GIF —
+      // its state or its last frame — is committed under the new title).
+      const [seenSrc, setSeenSrc] = React.useState(src);
+      if (seenSrc !== src) {
+        setSeenSrc(src);
+        setStage('canvas');
+        setImgStatus('loading');
+      }
       const canvasRef = React.useRef(null);
       const packRef = React.useRef(null); // { frames, plan, width, height } | null
       const liveRef = React.useRef({ ex, tSec, handlers });
@@ -2589,6 +2604,14 @@ window.__ModuleLoader__.load({
       const src = svgSource(ex);
       const attr = svgPhaseAttr(phase);
       const [status, setStatus] = React.useState('loading'); // 'loading' | 'ready' | 'error'
+      // Same instance, new exercise (one media element): back to loading
+      // during the render, so the next adopted <svg> goes through the
+      // ready transition that stamps its data-phase.
+      const [seenSrc, setSeenSrc] = React.useState(src);
+      if (seenSrc !== src) {
+        setSeenSrc(src);
+        setStatus('loading');
+      }
       const stageRef = React.useRef(null);
       const svgRef = React.useRef(null);
       const [setStage] = React.useState(() => (el) => {

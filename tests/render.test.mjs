@@ -270,6 +270,27 @@ class FakeImageDecoder {
   }
 }
 
+// A decoder double that counts its close() calls (Chrome caps the live
+// ImageDecoder handles: the overlay must close the one it opens per
+// exercise). `decode` may be overridden by a subclass to fail or to stall.
+class CountingDecoder {
+  constructor(init, log) {
+    this.inner = new FakeImageDecoder(init, log);
+    this.log = log;
+    this.closes = 0;
+    (log.decoders ??= []).push(this);
+  }
+  get tracks() {
+    return this.inner.tracks;
+  }
+  decode(options) {
+    return this.inner.decode(options);
+  }
+  close() {
+    this.closes += 1;
+  }
+}
+
 // A DOMParser double: the parsed document answers `querySelector('svg')`
 // with a fresh fake <svg> element (recorded on the env log) — or with null
 // when asked for a non-SVG document.
@@ -847,6 +868,123 @@ test('gif-decoder-without-track-count-decodes-until-the-end', async () => {
   env.runtime.unmount();
 });
 
+test('gif-decoder-is-closed-on-success-cancel-and-failure', async () => {
+    // success: the handle is closed once the frames are in
+  let env = makeEnv({ decoder: CountingDecoder, fetchResponses: [gifResponse()] });
+  let tree_ = await afterSettle(env, practice('neck_side_stretch', 35));
+  assert.equal(env.log.decoders.length, 1, 'one decoder per exercise');
+  assert.equal(env.log.decoders[0].closes, 1, 'the decoder is closed exactly once after the frames are in');
+  assert.equal(nodesWithClass(tree_, 'vibefit-visual')[0].props['data-visual-state'], 'ready');
+  // failure on the very first frame
+  env = makeEnv({
+    decoder: class extends CountingDecoder {
+      async decode() {
+        throw new Error('decoder is broken');
+      }
+    },
+    fetchResponses: [gifResponse()],
+  });
+  tree_ = await afterSettle(env, practice('neck_side_stretch', 35));
+  assert.equal(env.log.decoders[0].closes, 1, 'a decoder that fails on the first frame is closed too');
+  expectImgStage(tree_, '站立颈侧拉伸', 43);
+  // cancelled: the component unmounts while a frame is still in flight
+  let release = () => {};
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  env = makeEnv({
+    decoder: class extends CountingDecoder {
+      async decode(options) {
+        const result = await super.decode(options);
+        if (options.frameIndex === 1) await gate; // frame 1 hangs until the test lets it go
+        return result;
+      }
+    },
+    fetchResponses: [gifResponse()],
+  });
+  env.render(practice('neck_side_stretch', 35));
+  await env.settle(); // frame 0 is in, frame 1 is waiting on the gate
+  assert.equal(env.log.decoders[0].closes, 0, 'still decoding: the handle stays open');
+  assert.equal(env.log.bitmapCloses.length, 0);
+  env.runtime.unmount(); // cancelled
+  assert.equal(env.log.bitmapCloses.length, 1, 'the frame decoded so far is released by the cleanup');
+  assert.equal(env.log.decoders[0].closes, 0, 'the decoder outlives the cleanup only until its pending frame settles');
+  release();
+  await env.settle(); // frame 1 lands → the loop sees the cancel → the finally closes the decoder
+  assert.equal(env.log.decoders[0].closes, 1, 'a cancelled run closes the decoder exactly once');
+  assert.equal(env.log.bitmapCloses.length, 2, 'and the frame that landed after the unmount is released too');
+  assert.deepEqual(env.log.decodes, [0, 1], 'no further frame is requested once cancelled');
+});
+
+test('visual-resets-when-exercise-changes', async () => {
+  // The overlay keeps ONE media element (key 'media'), so React reuses the
+  // GifCanvasVisual instance when the exercise changes (e.g. celebrating →
+  // start). The two GIFs decode to different frame sizes, so the canvas
+  // itself tells which pack is on screen.
+  const GIF_B = new Uint8Array([71, 73, 70, 89, 97, 1, 2, 3, 4]); // a different byte length tells the double which exercise it is
+  class SizedDecoder extends CountingDecoder {
+    constructor(init, log) {
+      super(init, log);
+      this.size = init.data.byteLength === GIF_BYTES.byteLength ? 32 : 48;
+    }
+    async decode(options) {
+      const { image } = await super.decode(options);
+      image.displayWidth = this.size;
+      image.displayHeight = this.size;
+      return { image };
+    }
+  }
+  const env = makeEnv({
+    decoder: SizedDecoder,
+    fetchImpl: async (url) => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () => (url.endsWith('shoulder_1.gif') ? GIF_BYTES : GIF_B).buffer.slice(0),
+    }),
+  });
+  const clock = (tSec) => ({ onReadClock: () => tSec * 1000 });
+  env.render(practice('neck_side_stretch', 35), {}, clock(35));
+  await env.settle();
+  env.render(practice('neck_side_stretch', 35), {}, clock(35));
+  env.stepFrames(1);
+  let canvas = env.nodeByClass('vibefit-canvas');
+  assert.equal(canvas.width, 32, 'A: the canvas is sized to its frames');
+  assert.deepEqual(
+    canvas.ctx.draws.map((bitmap) => bitmap.index),
+    [15],
+    'A: the hold frame',
+  );
+
+  // A → B in the same instance. The reset is requested during the render
+  // itself; React re-renders before committing (the runtime re-renders by
+  // rendering again).
+  env.render(practice('calf_raise', 21), {}, clock(21));
+  let tree_ = env.render(practice('calf_raise', 21), {}, clock(21));
+  let visual = nodesWithClass(tree_, 'vibefit-visual')[0];
+  assert.equal(visual.props['data-visual-state'], 'loading', 'the new GIF starts over: no stale ready state under the new title');
+  assert.equal(visual.props['data-mode'], 'canvas');
+  assert.equal(nodesWithClass(tree_, 'vibefit-spinner').length, 1, 'the loading indicator is back');
+  assert.equal(env.nodeByClass('vibefit-canvas').attrs['data-pending'], 'true', "the canvas (still holding A's pixels) is hidden until B is in");
+  assert.equal(env.log.bitmapCloses.length, FRAME_COUNT, "A's bitmaps are released at the switch");
+  assert.ok(env.log.rafCancelled.length >= 1, "A's frame loop is stopped");
+  assert.deepEqual(env.log.fetches, ['vibefit-assets/gif/shoulder_1.gif', 'vibefit-assets/gif/leg_1.gif'], 'B is fetched once');
+
+  await env.settle();
+  tree_ = env.render(practice('calf_raise', 21), {}, clock(21));
+  env.stepFrames(1);
+  canvas = env.nodeByClass('vibefit-canvas');
+  visual = nodesWithClass(tree_, 'vibefit-visual')[0];
+  assert.equal(visual.props['data-visual-state'], 'ready');
+  assert.equal(nodesWithClass(tree_, 'vibefit-spinner').length, 0);
+  assert.equal(canvas.attrs['data-pending'], 'false');
+  assert.equal(canvas.width, 48, "B: the canvas is re-sized to B's frames (A's were 32)");
+  assert.equal(canvas.ctx.draws.length, 2, 'exactly one draw since the switch');
+  assert.equal(canvas.ctx.draws[1].index, 15, "B: drawn from B's pack (the raise, near its top → the peak)");
+  assert.deepEqual(env.log.decoders.map((decoder) => decoder.closes), [1, 1], 'one decoder per exercise, each closed once');
+  env.runtime.unmount();
+  assert.equal(env.log.bitmapCloses.length, 2 * FRAME_COUNT, 'every bitmap of both runs is released in the end');
+});
+
 test('gif-visual-falls-back-to-img-without-decoder', () => {
   const state = practice('neck_side_stretch', 35);
   // loading: spinner + hint, the <img> mounted but hidden until onLoad
@@ -937,6 +1075,47 @@ test('svg-visual-gets-data-phase-attribute', async () => {
   env.runtime.unmount();
   assert.equal(root.children.length, 0, 'the <svg> is removed with the component');
   assert.deepEqual(root.removed, [svg]);
+});
+
+test('svg-visual-resets-when-exercise-changes', async () => {
+  // Same instance, new exercise (one media element): the previous figure
+  // goes at once, the new one is fetched, and its root gets its data-phase.
+  const env = makeEnv({
+    decoder: false,
+    domParser: true,
+    fetchResponses: [svgResponse(), svgResponse('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"></svg>')],
+  });
+  env.render(practice('chin_tuck', 30));
+  await env.settle();
+  let tree_ = env.render(practice('chin_tuck', 30));
+  const root = env.nodeByClass('vibefit-svg-stage').shadowRoot;
+  const first = env.log.svgEls[0];
+  assert.equal(nodesWithClass(tree_, 'vibefit-visual')[0].props['data-visual-state'], 'ready');
+  assert.equal(root.children[0], first);
+  assert.equal(first.attrs['data-phase'], 'contract');
+
+  // chin_tuck → scapula_squeeze (the reset is requested during the render; re-render)
+  env.render(practice('scapula_squeeze', 30));
+  tree_ = env.render(practice('scapula_squeeze', 30));
+  const visual = nodesWithClass(tree_, 'vibefit-visual')[0];
+  assert.equal(visual.props['data-visual-state'], 'loading', 'the new visual starts over');
+  assert.equal(visual.props['data-mode'], 'svg');
+  assert.equal(nodesWithClass(tree_, 'vibefit-spinner').length, 1);
+  assert.equal(root.children.length, 0, "the previous exercise's figure is gone at once");
+  assert.deepEqual(env.log.fetches, ['vibefit-assets/visual/chin_tuck.svg', 'vibefit-assets/visual/scapula_squeeze.svg']);
+
+  await env.settle();
+  tree_ = env.render(practice('scapula_squeeze', 30));
+  const second = env.log.svgEls[1];
+  assert.notEqual(second, first, 'a freshly parsed element');
+  assert.equal(nodesWithClass(tree_, 'vibefit-visual')[0].props['data-visual-state'], 'ready');
+  assert.equal(root.children.length, 1);
+  assert.equal(root.children[0], second, 'the new figure is adopted into the same shadow root');
+  assert.equal(second.attrs['data-phase'], 'contract', "the new <svg> root gets its phase stamped (scapula_squeeze contracts at 30s)");
+  env.render(practice('scapula_squeeze', 32.5));
+  assert.equal(second.attrs['data-phase'], 'relax', 'and follows its own phases from there');
+  env.runtime.unmount();
+  assert.equal(root.children.length, 0, 'unmount removes the current figure');
 });
 
 test('svg-inline-is-sanitized-before-adoption', async () => {
