@@ -38,11 +38,14 @@ const tiers = (light = [], medium = [], heavy = []) => ({ light, medium, heavy }
 const FULL = tiers(['a', 'b', 'c', 'd'], ['e', 'f', 'g'], ['h', 'i']); // 9 = the day's budget
 
 // The shipped policy defaults the overlay to muted (policy.defaultMuted).
-function ui(viewMode, { session = null, isMuted = true, completedByTier = tiers(), pending = false, data = LIB } = {}) {
-  return { viewMode, record: { version: 2, dayKey: '2026-12-04', completedByTier, lastBreakEndAt: 0, isMuted }, data, session, pending };
+function ui(viewMode, { session = null, isMuted = true, completedByTier = tiers(), pending = false, data = LIB, preview = null } = {}) {
+  return { viewMode, record: { version: 2, dayKey: '2026-12-04', completedByTier, lastBreakEndAt: 0, isMuted }, data, session, preview, pending };
 }
 const sessionAt = (id, tSec) => ({ id, elapsedMs: tSec * 1000, credited: false });
 const practice = (id, tSec, opts = {}) => ui('practice', { session: sessionAt(id, tSec), ...opts });
+// The 10s announcement card: `preview` = { id, remainingMs } (the reducer's shape).
+const preview = (remainingMs, id = 'neck_side_stretch', opts = {}) =>
+  ui('preview', { preview: { id, remainingMs }, ...opts });
 const celebrating = (id, completedByTier = tiers()) =>
   ui('celebrating', { session: { ...sessionAt(id, byId(id).timeline.bellDoneAtSec), credited: true }, completedByTier });
 
@@ -470,70 +473,351 @@ function markupEls(html, name) {
 const stripTags = (html) => html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 
 // ═════════════════════════════════════════════════════════════════════════
-// pill + hub (transitional flat list: the hub's final layout and copy are Task 4's)
+// pill + hub + preview card (v2 copy and layout, Task 4)
+//
+// v2 names: the pill is 「● vibefit」+ n/9 (policy.uiCopy.pillLabel), the hub
+// title is policy.uiCopy.hubTitleTemplate (R18/M61: it counts completions —
+// 「次」— light re-dos included), and no v1 string (「工位放松」「五大久坐痛点」
+// 「今日已放松」) survives anywhere. 无感 (AC-v2-6): no tier word, icon or code.
 // ═════════════════════════════════════════════════════════════════════════
 
+const TIER_WORDS = /轻度|中度|重度|light|medium|heavy/i;
+const V1_COPY = ['工位放松', '五大久坐痛点', '今日已放松', '痛点'];
+// the tier order of the shipped library, the order the hub lists its tiles in
+const TIER_ORDER_IDS = [...LIB.tiers.light, ...LIB.tiers.medium, ...LIB.tiers.heavy];
+// lucide volume-2's sound arcs (the "audible" glyph); volume-x has none
+const VOLUME_2_ARCS = 'M15.54 8.46a5 5 0 0 1 0 7.07';
+
 test('pill-shows-today-progress-from-the-completion-log', () => {
+  // One label for every state: the count says the rest.
   const idle = markup(ui('pill'));
-  assert.ok(idle.includes('工位放松'), 'idle pill label is the default');
-  assert.ok(idle.includes('0/9'), "0 of the day's budget (Σ dailyMax = 9)");
+  assert.equal(markupEls(idle, 'vibefit-pill-title')[0].inner, 'vibefit', 'the uiCopy.pillLabel text (its ● is drawn by the dot span)');
+  assert.equal(markupEls(idle, 'vibefit-pill-dot').length, 1, 'the label\'s bullet is a styled dot');
+  assert.ok(idle.includes('>0/9<'), "0 of the day's budget (Σ dailyMax = 9)");
+  assert.ok(idle.includes('vibefit'), 'named vibefit');
 
   const partial = markup(ui('pill', { completedByTier: tiers(['walk_break', 'gaze_blink'], ['chin_tuck']) }));
-  assert.ok(partial.includes('3/9'), 'every log entry counts (light re-dos included, R18)');
+  assert.ok(partial.includes('>3/9<'), 'every log entry counts (light re-dos included, R18)');
 
   const reDone = markup(ui('pill', { completedByTier: tiers(['walk_break', 'walk_break', 'gaze_blink', 'gaze_blink']) }));
-  assert.ok(reDone.includes('4/9'), 'a repeated light break is one more entry');
+  assert.ok(reDone.includes('>4/9<'), 'a repeated light break is one more entry');
 
   const done = markup(ui('pill', { completedByTier: FULL }));
-  assert.ok(done.includes('今日已放松'), 'the budget spent → done pill');
-  assert.ok(done.includes('9/9'));
+  assert.ok(done.includes('>9/9<'), 'the budget spent → 9/9, still the same label');
+  assert.equal(markupEls(done, 'vibefit-pill-title')[0].inner, 'vibefit', 'no "done" wording: v2 has a single pill label');
   // the policy's dailyTargetTotal is the denominator when it carries one
   const custom = { ...LIB, policy: { ...LIB.policy, quotas: { ...LIB.policy.quotas, dailyTargetTotal: 12 } } };
   const customHtml = markup(ui('pill', { data: custom }));
-  assert.ok(customHtml.includes('0/12'));
+  assert.ok(customHtml.includes('>0/12<'));
+  // the label is the library's: a library without uiCopy falls back to the default
+  const noCopy = markup(ui('pill', { data: { ...LIB, policy: { ...LIB.policy, uiCopy: undefined } } }));
+  assert.equal(markupEls(noCopy, 'vibefit-pill-title')[0].inner, 'vibefit');
+  const renamed = { ...LIB, policy: { ...LIB.policy, uiCopy: { ...LIB.policy.uiCopy, pillLabel: '● 站起来' } } };
+  assert.equal(markupEls(markup(ui('pill', { data: renamed })), 'vibefit-pill-title')[0].inner, '站起来');
+  assert.equal(markupEls(markup(ui('pill', { data: renamed })), 'vibefit-overlay')[0].inner.includes('站起来'), true);
 });
 
-test('hub-lists-every-move-in-tier-order-on-the-v2-log', () => {
+test('pill-is-a-labelled-button-that-opens-the-hub-in-one-click', () => {
+  const pill = markupEls(markup(ui('pill')), 'vibefit-pill')[0];
+  assert.equal(pill.tag, 'button', 'a <button>: Tab reaches the collapsed rail, Enter/Space opens it');
+  assert.equal(pill.attrs.type, 'button');
+  assert.equal(pill.attrs['aria-label'], 'vibefit', 'the collapsed rail keeps an accessible name (design §5), without the decorative bullet');
+  assert.equal(pill.attrs['aria-expanded'], 'false');
+  assert.equal(markupEls(markup(ui('pill'), { pillOpen: true }), 'vibefit-pill')[0].attrs['aria-expanded'], 'true');
+  // one click = the rail stays out AND the hub opens (design §5: never "slide out, then click again")
+  const calls = [];
+  const wired = tree(ui('pill'), {}, { onPillClick: () => calls.push('pill') });
+  nodesWithClass(wired, 'vibefit-pill')[0].props.onClick();
+  assert.deepEqual(calls, ['pill'], 'the click reaches the overlay\'s pill handler');
+});
+
+test('pill-defaults-to-collapsed-rail', () => {
+  const rules = selectorRules(STYLE_TEXT);
+  const collapsed = rules.find((rule) => rule.prelude === '.vibefit-overlay[data-view="pill"]');
+  assert.ok(collapsed, 'the pill view carries its own root rule');
+  assert.match(collapsed.body, /transform:\s*translateX\(calc\(100% - 6px\)\)/, 'all but a 6px handle slides past the right edge');
+  assert.match(collapsed.body, /transition:\s*transform 0\.25s ease/, 'design §5: transform .25s ease');
+  assert.match(collapsed.body, /right:\s*0/, 'flush with the screen edge: the handle is the 6px that stays, and an expanded pill stays under the hovering pointer');
+  assert.ok(!/(?:^|;)\s*position:/.test(collapsed.body), 'it never re-positions the root (the base rule keeps it fixed)');
+  // hover, the forced-open state and keyboard focus share the slid-out rule
+  const expanded = rules.filter((rule) => /transform:\s*none/.test(rule.body));
+  const open = expanded.find((rule) => splitSelectors(rule.prelude).some((s) => s.includes('.vibefit-overlay[data-view="pill"]:hover')));
+  assert.ok(open, ':hover slides the rail out');
+  for (const selector of ['.vibefit-overlay[data-view="pill"]:hover', '.vibefit-overlay[data-view="pill"][data-pill-open="true"]']) {
+    assert.ok(splitSelectors(open.prelude).some((s) => s.trim() === selector), `${selector} slides out with transform: none`);
+  }
+  // the attribute is the overlay's view state: collapsed unless it says otherwise
+  assert.equal(markupEls(markup(ui('pill')), 'vibefit-overlay')[0].attrs['data-pill-open'], 'false', 'collapsed by default');
+  assert.equal(markupEls(markup(ui('pill'), { pillOpen: true }), 'vibefit-overlay')[0].attrs['data-pill-open'], 'true');
+  // reduced motion drops the slide like every other transition
+  assert.match(STYLE_TEXT.replace(/\s+/g, ' '), /\.vibefit-overlay\[data-view="pill"\][^}]*\{ transition: none; \}/);
+});
+
+test('pill-collapse-rule-scoped-to-pill-view', () => {
+  // every rule that slides the overlay sideways is the pill view's (the
+  // pill's own :hover lift is a 1px translateY on the button, not the rail)
+  const movers = selectorRules(STYLE_TEXT).filter((rule) => /transform:\s*translateX/.test(rule.body));
+  assert.ok(movers.length >= 1, 'the rail translates');
+  for (const rule of movers) {
+    for (const selector of splitSelectors(rule.prelude)) {
+      assert.ok(selector.includes('.vibefit-overlay[data-view="pill"]'), `${selector.trim()} is the pill view only`);
+    }
+  }
+  for (const rule of selectorRules(STYLE_TEXT)) {
+    const selectors = splitSelectors(rule.prelude).map((selector) => selector.trim());
+    const other = selectors.filter((selector) => /\.vibefit-overlay\[data-view="(?!pill")/.test(selector));
+    if (other.length === 0) continue;
+    assert.ok(!/transform:/.test(rule.body), `${rule.prelude} carries no transform (hub/preview/practice cards stay put)`);
+    assert.ok(!/(?:^|;)\s*right:/.test(rule.body), `${rule.prelude} keeps the 24px right margin`);
+  }
+  // and the attribute exists in the pill view only
+  for (const viewMode of ['hub', 'preview', 'practice', 'celebrating']) {
+    const state = viewMode === 'preview' ? preview(7000) : viewMode === 'hub' ? ui('hub') : practice('neck_side_stretch', 5);
+    const html = markup({ ...state, viewMode });
+    assert.equal(markupEls(html, 'vibefit-overlay')[0].attrs['data-pill-open'], undefined, `${viewMode} carries no rail state`);
+    assert.equal(markupEls(html, 'vibefit-pill').length, 0, `${viewMode} shows no pill`);
+  }
+});
+
+test('preview-card-renders-countdown-and-skip', () => {
+  const html = markup(preview(7000));
+  const root = markupEls(html, 'vibefit-overlay')[0];
+  assert.equal(root.attrs['data-view'], 'preview');
+  const card = markupEls(html, 'vibefit-preview')[0];
+  assert.ok(card, 'the preview card');
+  assert.equal(
+    markupEls(html, 'vibefit-preview-text')[0].inner,
+    LIB.commonAudio.common_preview.text,
+    'the announcement word for word from commonAudio.common_preview.text (the cue that is playing)',
+  );
+  assert.ok(html.includes('站立颈侧拉伸'), 'names the move that is about to start');
+  // the countdown is ceil(remainingMs / 1000)
+  const shown = (remainingMs) => markupEls(markup(preview(remainingMs)), 'vibefit-preview-countdown')[0].inner;
+  assert.equal(shown(10_000), '10');
+  assert.equal(shown(9000), '9');
+  assert.equal(shown(7001), '8');
+  assert.equal(shown(7000), '7');
+  assert.equal(shown(1), '1');
+  assert.equal(shown(0), '0', 'clamped at 0, never negative');
+  assert.equal(markupEls(markup(preview(-300)), 'vibefit-preview-countdown')[0].inner, '0');
+  // 「跳过」 — a button of its own, never the practice card's skip
+  const skip = markupEls(html, 'vibefit-preview-skip')[0];
+  assert.equal(skip.tag, 'button');
+  assert.equal(skip.inner, '跳过');
+  assert.equal(markupEls(html, 'vibefit-skip').length, 0, 'the onboarding skip button is not here');
+  const calls = [];
+  const wired = tree(preview(7000), {}, { onPreviewSkip: () => calls.push('skip') });
+  nodesWithClass(wired, 'vibefit-preview-skip')[0].props.onClick();
+  assert.deepEqual(calls, ['skip']);
+  // nothing else competes for the pointer: a click anywhere is "no, thanks" already
+  assert.equal(markupEls(html, 'vibefit-mute').length + markupEls(html, 'vibefit-close').length, 0, 'no speaker / close on the interruptible card');
+  assert.equal(markupEls(html, 'vibefit-audio').length, 1, 'the one shared <audio> rides along here too: the announcement cue plays through it');
+  assert.equal(markupEls(html, 'vibefit-media').length, 0, 'no media stage: the practice card is not up yet');
+  // 260px (design §5), styled like the other cards
+  const cardRule = selectorRules(STYLE_TEXT).find((rule) => rule.prelude === '.vibefit-overlay[data-view="preview"]');
+  assert.ok(cardRule, 'the preview view has its own root rule');
+  assert.match(cardRule.body, /width:\s*260px/);
+  assert.match(cardRule.body, /border-radius:\s*24px/);
+  // the card has no tier words, and neither has the move line
+  assert.ok(!TIER_WORDS.test(html));
+});
+
+test('hub-lists-11-moves-in-tier-order-without-tier-words', () => {
   // the shipped library: 11 moves in data.tiers order (light first)
-  const order = [...LIB.tiers.light, ...LIB.tiers.medium, ...LIB.tiers.heavy];
-  assert.equal(order.length, 11);
+  assert.equal(TIER_ORDER_IDS.length, 11);
   const doneIds = ['walk_break', 'chin_tuck', 'breath_reset'];
   const html = markup(ui('hub', { completedByTier: tiers(['walk_break'], ['chin_tuck', 'breath_reset']) }));
-  // head: title + today pill + two-state subtitle + speaker + close
-  assert.ok(html.includes('五大久坐痛点放松'));
-  assert.ok(html.includes('今日 3/9'), 'the head counts the v2 completion log');
+  // head: the title template from policy.uiCopy (R18/M61: it counts completions), speaker + close
+  assert.equal(markupEls(html, 'vibefit-hub-title')[0].inner, 'vibefit · 今日 3/9 次');
+  assert.equal(markupEls(html, 'vibefit-hub-progress').length, 0, 'the count lives in the title, not twice');
   assert.equal((html.match(/class="vibefit-mute"/g) ?? []).length, 1, 'hub header carries the speaker button');
   assert.equal((html.match(/class="vibefit-close"/g) ?? []).length, 1, 'hub header carries the close button');
-  assert.ok(html.includes('点选任意痛点立即跟练'), 'subtitle while something is left');
+  assert.equal(markupEls(html, 'vibefit-hub-subtitle')[0].inner, '点选任意一节立即跟练 · 完整做完计入今日次数', 'subtitle while something is left');
+  // a library without uiCopy falls back to the default title template
+  const noCopy = markup(ui('hub', { data: { ...LIB, policy: { ...LIB.policy, uiCopy: undefined } } }));
+  assert.equal(markupEls(noCopy, 'vibefit-hub-title')[0].inner, 'vibefit · 今日 0/9 次');
 
-  const done = markup(ui('hub', { completedByTier: FULL }));
-  assert.ok(done.includes('今日 9/9'));
-  assert.ok(done.includes('今日目标已全部达成'), 'all-done subtitle');
-  assert.equal(markupEls(done, 'vibefit-random')[0].attrs.disabled, '', 'random pick is disabled once the budget is spent');
+  // a day with 9 completions over 7 distinct moves: the title says 9/9, only 7 tiles carry a ✓ (M61)
+  const spent = tiers(
+    ['walk_break', 'gaze_blink', 'walk_break', 'gaze_blink'],
+    ['chin_tuck', 'scapula_squeeze', 'breath_reset'],
+    ['neck_side_stretch', 'side_stretch'],
+  );
+  const spentHtml = markup(ui('hub', { completedByTier: spent }));
+  assert.equal(markupEls(spentHtml, 'vibefit-hub-title')[0].inner, 'vibefit · 今日 9/9 次');
+  assert.equal(markupEls(spentHtml, 'vibefit-move-done').length, 7, '✓ per distinct move in the log');
+  assert.equal(markupEls(spentHtml, 'vibefit-hub-subtitle')[0].inner, '今日的次数已全部完成 · 仍可点击任意动作自由加练', 'all-done subtitle');
+  assert.equal(markupEls(spentHtml, 'vibefit-random')[0].attrs.disabled, '', 'random pick is disabled once the day is spent');
   assert.equal(markupEls(html, 'vibefit-random')[0].attrs.disabled, undefined, 'enabled while something is left');
+  // the template is the library's: a {done} slot, filled with the completion count
+  const custom = { ...LIB, policy: { ...LIB.policy, uiCopy: { ...LIB.policy.uiCopy, hubTitleTemplate: '今日 {done} 次 · vibefit' } } };
+  assert.equal(markupEls(markup(ui('hub', { data: custom, completedByTier: spent })), 'vibefit-hub-title')[0].inner, '今日 9 次 · vibefit');
 
   // one flat grid in data.tiers order: every move as zhName + postureLabel, a ✓ once it is in today's log
   const moves = markupEls(html, 'vibefit-move');
   assert.equal(moves.length, 11, 'every move of the library');
-  assert.deepEqual(moves.map((move) => move.attrs['data-vibefit-move']), order, 'data.tiers order, light first');
+  assert.deepEqual(moves.map((move) => move.attrs['data-vibefit-move']), TIER_ORDER_IDS, 'data.tiers order, light first');
   assert.deepEqual(
     moves.map((move) => move.attrs['data-done']),
-    order.map((id) => (doneIds.includes(id) ? 'true' : 'false')),
+    TIER_ORDER_IDS.map((id) => (doneIds.includes(id) ? 'true' : 'false')),
     'done follows completedByTier, whatever the tier',
   );
   assert.equal(markupEls(html, 'vibefit-move-done').length, 3, 'a ✓ per move in the log');
   assert.ok(moves[4].inner.includes('膈肌呼吸') && moves[4].inner.includes('坐姿'), 'move name + posture line (postureLabel)');
   assert.ok(moves[6].inner.includes('站立颈侧拉伸') && !moves[6].inner.includes('vibefit-move-done'), 'a move not done today carries no ✓');
-  // nothing names a tier — not the words, not the ids (AC-v2-6)
-  assert.ok(!/轻度|中度|重度|light|medium|heavy/i.test(html), 'no tier word anywhere in the hub');
+  assert.equal(markupEls(html, 'vibefit-move-help').length, 11, 'a ? on every tile');
+  assert.equal(markupEls(html, 'vibefit-move-detail').length, 0, 'nothing is explained until a ? is pressed');
+  // nothing names a tier — not the words, not the ids, not a tier-encoding code or an evidence grade/label (AC-v2-6)
+  assert.ok(!TIER_WORDS.test(html), 'no tier word anywhere in the hub');
+  assert.ok(!/🌱|🪷|🔥/.test(html), 'no tier-encoding icon either');
+  for (const ex of LIB.exercises) {
+    for (const token of [ex.code, ex.skeleton, ex.tier, ex.evidence?.grade, ex.evidence?.label]) {
+      if (typeof token !== 'string' || token === '') continue;
+      assert.ok(!html.includes(`"${token}"`) && !html.includes(`>${token}<`), `"${token}" (${ex.id}) stays out of the hub markup`);
+    }
+  }
   assert.equal(markupEls(html, 'vibefit-domain-tag').length + markupEls(html, 'vibefit-domain').length, 0, 'no pain-domain pill or card in v2');
   assert.ok(html.includes('随机抽一节跟练') && html.includes('vibefit-hub-note'), 'footer note + random pick');
   // the clicks route to the handlers
   const calls = [];
   const wired = tree(ui('hub'), {}, { onStart: (id) => calls.push(id), onRandomStart: () => calls.push('random') });
-  nodesWithClass(wired, 'vibefit-move')[6].props.onClick();
+  nodesWithClass(wired, 'vibefit-move-start')[6].props.onClick();
   nodesWithClass(wired, 'vibefit-random')[0].props.onClick();
-  assert.deepEqual(calls, [order[6], 'random']);
+  assert.deepEqual(calls, [TIER_ORDER_IDS[6], 'random']);
+});
+
+test('hub-help-shows-contraindication', () => {
+  // a tile's ? opens a line under the tile: the contraindication (AC-v2-7) and
+  // the evidence summary — never the evidence grade/label that encodes a tier
+  const html = markup(ui('hub'), { hubHelp: 'palm_warm' });
+  const details = markupEls(html, 'vibefit-move-detail');
+  assert.equal(details.length, 1, 'one open help line');
+  const palm = byId('palm_warm');
+  assert.ok(details[0].inner.includes(palm.contraindication), 'the contraindication, word for word');
+  assert.ok(details[0].inner.includes(palm.evidence.summary), 'the evidence summary');
+  assert.ok(!details[0].inner.includes(palm.evidence.label), `not the label "${palm.evidence.label}"`);
+  assert.equal(details[0].attrs['data-vibefit-detail'], 'palm_warm', 'keyed to its move');
+  assert.ok(markupEls(html, 'vibefit-detail-contra-tag')[0].inner.includes('禁忌'), 'the contraindication is tagged 禁忌');
+  assert.ok(markupEls(html, 'vibefit-detail-evidence-tag')[0].inner.includes('证据'), 'the evidence is tagged 证据');
+  // it sits right after its own tile, inside the list
+  const tileAt = html.indexOf('data-vibefit-move="palm_warm"');
+  const detailAt = html.indexOf('vibefit-move-detail');
+  const nextId = TIER_ORDER_IDS[TIER_ORDER_IDS.indexOf('palm_warm') + 1];
+  const nextTileAt = html.indexOf(`data-vibefit-move="${nextId}"`);
+  assert.ok(tileAt < detailAt && detailAt < nextTileAt, `between its tile and the next one (${nextId})`);
+  // every move explains itself
+  for (const ex of LIB.exercises) {
+    const open = markupEls(markup(ui('hub'), { hubHelp: ex.id }), 'vibefit-move-detail')[0];
+    assert.ok(open, `${ex.id} opens`);
+    assert.ok(open.inner.includes(ex.contraindication), `${ex.id}: contraindication`);
+    assert.ok(open.inner.includes(ex.evidence.summary), `${ex.id}: evidence summary`);
+  }
+  // the ? toggles it through the handler, with the move id
+  const calls = [];
+  const wired = tree(ui('hub'), { hubHelp: 'palm_warm' }, { onToggleHubHelp: (id) => calls.push(id) });
+  const helps = nodesWithClass(wired, 'vibefit-move-help');
+  const palmAt = TIER_ORDER_IDS.indexOf('palm_warm');
+  assert.equal(helps.length, 11);
+  assert.equal(helps[palmAt].props['data-open'], 'true', 'the pressed ? shows as open');
+  assert.equal(helps[palmAt - 1].props['data-open'], 'false', 'the others stay closed');
+  helps[palmAt].props.onClick();
+  assert.deepEqual(calls, ['palm_warm']);
+  // an unknown id opens nothing
+  assert.equal(markupEls(markup(ui('hub'), { hubHelp: 'nope' }), 'vibefit-move-detail').length, 0);
+});
+
+test('hub-speaker-follows-is-muted', () => {
+  // One source of truth for the speaker on every card that carries it:
+  // record.isMuted → data-muted + the crossed-out glyph; unmuted → the arcs.
+  const speaker = (state, view = {}) => markupEls(markup(state, view), 'vibefit-mute')[0];
+  for (const state of [ui('hub'), ui('hub', { completedByTier: FULL }), practice('neck_side_stretch', 6), celebrating('walk_break')]) {
+    const muted = speaker({ ...state, record: { ...state.record, isMuted: true } });
+    assert.equal(muted.attrs['data-muted'], 'true', `${state.viewMode} muted`);
+    assert.ok(!muted.inner.includes(VOLUME_2_ARCS), `${state.viewMode} muted: volume-x`);
+    assert.equal(muted.attrs.title, '取消静音');
+    const audible = speaker({ ...state, record: { ...state.record, isMuted: false } });
+    assert.equal(audible.attrs['data-muted'], 'false', `${state.viewMode} unmuted`);
+    assert.ok(audible.inner.includes(VOLUME_2_ARCS), `${state.viewMode} unmuted: volume-2`);
+    assert.equal(audible.attrs.title, '静音');
+  }
+  // (the two T3 hub screenshots disagreed because one was shot with `muted=0`)
+  assert.equal(speaker(ui('hub')).attrs['data-muted'], 'true', 'the shipped policy defaults to muted');
+});
+
+test('no-v1-copy-remains', () => {
+  // The v1 vocabulary is gone from the shipped text sources …
+  const sources = ['../client.js', '../locale/zh.json', '../locale/en.json', '../README.md', '../docs/DETAIL.md'];
+  for (const file of sources) {
+    const text = readFileSync(new URL(file, import.meta.url), 'utf8');
+    for (const phrase of V1_COPY) assert.ok(!text.includes(phrase), `${file} carries no 「${phrase}」`);
+    assert.ok(!/pain point/i.test(text), `${file} carries no v1 "pain point" wording`);
+  }
+  // … and from every surface, with everything open that can be open
+  const surfaces = [
+    ui('pill'),
+    ui('pill', { completedByTier: FULL }),
+    ui('hub'),
+    ui('hub', { completedByTier: FULL, isMuted: false }),
+    preview(7000),
+    preview(3000, 'walk_break', { completedByTier: FULL }),
+    practice('neck_side_stretch', 6),
+    practice('neck_side_stretch', 35, { isMuted: false }),
+    celebrating('neck_side_stretch', FULL),
+  ];
+  for (const state of surfaces) {
+    const html = markup(state, { hubHelp: 'palm_warm', peekOpen: true, pillOpen: true });
+    for (const phrase of V1_COPY) assert.ok(!html.includes(phrase), `${state.viewMode}: no 「${phrase}」`);
+    assert.ok(!TIER_WORDS.test(html), `${state.viewMode}: no tier word`);
+  }
+});
+
+test('gif-visual-flips-to-the-badged-side', () => {
+  // M60: `side` names the stretched side and the picture shows it. A
+  // third-party loop stretches one side of its figure only, so the canvas/img
+  // is mirrored (scaleX(-1)) while the badge names the other side.
+  const visual = (id, tSec) => markupEls(markup(practice(id, tSec)), 'vibefit-visual')[0];
+  const badge = (id, tSec) => markupEls(markup(practice(id, tSec)), 'vibefit-rep-badge')[0].inner;
+  const holds = (id) => byId(id).phases.filter((phase) => phase.kind === 'hold');
+  const mid = (phase) => (phase.startSec + phase.endSec) / 2;
+
+  // neck: the raw loop already shows the cue's motion (head to the figure's
+  // right shoulder = the left neck stretched) → set 1 「左」 unflipped, set 2 flipped
+  assert.equal(badge('neck_side_stretch', 35), '左 · 1/2');
+  assert.equal(visual('neck_side_stretch', 35).attrs['data-mirrored'], 'false', 'set 1: the raw loop');
+  assert.equal(badge('neck_side_stretch', 60), '右 · 2/2');
+  assert.equal(visual('neck_side_stretch', 60).attrs['data-mirrored'], 'true', 'set 2: flipped to the other side');
+  assert.ok(visual('neck_side_stretch', 60).attrs.class.split(/\s+/).includes('vibefit-media-mirrored'));
+  assert.equal(visual('neck_side_stretch', 5).attrs['data-mirrored'], 'false', 'onboarding waits on the first set\'s picture');
+  assert.equal(visual('neck_side_stretch', 47.5).attrs['data-mirrored'], 'false', 'the rest between sets still belongs to set 1');
+
+  // side stretch / wrist stretch: the scripts name no side (一侧 / 对侧), the
+  // data order is right → left, and both raw loops stretch the left side →
+  // set 1 flipped, set 2 raw
+  for (const id of ['side_stretch', 'wrist_flexor_stretch']) {
+    assert.equal(badge(id, mid(holds(id)[0])), '右 · 1/2');
+    assert.equal(visual(id, mid(holds(id)[0])).attrs['data-mirrored'], 'true', `${id} set 1 flipped`);
+    assert.equal(badge(id, mid(holds(id)[1])), '左 · 2/2');
+    assert.equal(visual(id, mid(holds(id)[1])).attrs['data-mirrored'], 'false', `${id} set 2 raw`);
+  }
+  // symmetric loops never flip; non-gif visuals carry no flag at all
+  for (const id of ['upper_back_stretch', 'calf_raise']) {
+    const midAll = (byId(id).timeline.practiceStartSec + byId(id).timeline.bellDoneAtSec) / 2;
+    assert.equal(visual(id, 1).attrs['data-mirrored'], 'false', `${id} onboarding`);
+    assert.equal(visual(id, midAll).attrs['data-mirrored'], 'false', `${id} practice`);
+  }
+  for (const id of ['chin_tuck', 'scapula_squeeze', 'walk_break', 'gaze_blink', 'breath_reset', 'palm_warm']) {
+    assert.equal(visual(id, 30).attrs['data-mirrored'], undefined, `${id}: not a gif`);
+  }
+  // the flip is CSS on the canvas/img, never on the spinner or the hint text
+  const css = STYLE_TEXT.replace(/\s+/g, ' ');
+  assert.match(css, /\.vibefit-media-mirrored \.vibefit-canvas, \.vibefit-media-mirrored \.vibefit-gif \{ transform: scaleX\(-1\); \}/);
+  assert.equal(/\.vibefit-media-mirrored\s*\{/.test(css), false, 'the wrapper itself is not flipped (its loading text would read backwards)');
+  // the WebCodecs path stamps the same flag on its own wrapper
+  const live = makeEnv({ fetchResponses: [gifResponse()] });
+  const stamped = (id, tSec) => nodesWithClass(live.render(practice(id, tSec)), 'vibefit-visual')[0].props['data-mirrored'];
+  assert.equal(stamped('side_stretch', 36), 'true', 'canvas stage, set 1');
+  assert.equal(stamped('side_stretch', 64), 'false', 'canvas stage, set 2');
+  assert.equal(nodesWithClass(live.render(practice('side_stretch', 36)), 'vibefit-canvas').length, 1, 'the canvas itself is mounted');
 });
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -580,8 +864,10 @@ test('phase-label-follows-phases', () => {
 
 test('set-badge-shows-side-and-set-then-reps-and-cycles', () => {
   const badge = (id, tSec) => markupEls(markup(practice(id, tSec)), 'vibefit-rep-badge')[0].inner;
-  assert.equal(badge('neck_side_stretch', 23), '右 · 1/2');
-  assert.equal(badge('neck_side_stretch', 60), '左 · 2/2');
+  // M60: `side` is the STRETCHED side — the neck script pulls the head to the
+  // right shoulder first (「带向右肩，感到左侧脖子拉长」), so set 1 is 左.
+  assert.equal(badge('neck_side_stretch', 23), '左 · 1/2');
+  assert.equal(badge('neck_side_stretch', 60), '右 · 2/2');
   assert.equal(badge('upper_back_stretch', 50), '第 2 / 3 组', 'sets without a side');
   assert.equal(badge('chin_tuck', 30), '第 2 / 10 次');
   assert.equal(badge('calf_raise', 24.2), '第 2 / 15 次');
@@ -745,13 +1031,13 @@ test('celebrating-overlays-the-media-with-check-and-progress', () => {
   assert.ok(media.inner.includes('vibefit-celebrating'), 'completion overlay covers the media area, not the whole card');
   assert.equal(markupEls(html, 'vibefit-celebrate-icon').length, 1, 'teal check disc');
   assert.equal(markupEls(html, 'vibefit-celebrate-text')[0].inner, '「站立颈侧拉伸」今日放松已完成', 'names the exercise (v2 has no pain domain)');
-  assert.equal(markupEls(html, 'vibefit-celebrate-sub')[0].inner, '今日保养进度 1 / 9 · 即将自动关闭');
+  assert.equal(markupEls(html, 'vibefit-celebrate-sub')[0].inner, '今日 1 / 9 次 · 即将自动关闭', 'counts completions (R18/M61)');
   assert.ok(html.includes('站立颈侧拉伸'), 'card head still shows the finished exercise');
   assert.equal(markupEls(html, 'vibefit-countdown')[0].inner, '00');
   assert.match(markupEls(html, 'vibefit-progress-fill')[0].attrs.style, /width:100\.0%/);
   assert.equal(markupEls(html, 'vibefit-help')[0].attrs['data-open'], 'false', 'the ? button stays, popover closed');
   assert.equal(markupEls(html, 'vibefit-peek').length, 0, 'no popover on the done card');
-  assert.equal(markupEls(markup(celebrating('neck_side_stretch', FULL)), 'vibefit-celebrate-sub')[0].inner, '今日 9/9 全部达成 · 当天后续不再自动弹窗');
+  assert.equal(markupEls(markup(celebrating('neck_side_stretch', FULL)), 'vibefit-celebrate-sub')[0].inner, '今日 9 / 9 次 · 当天后续不再自动弹窗');
 });
 
 test('practice-with-an-unknown-exercise-renders-an-empty-overlay', () => {

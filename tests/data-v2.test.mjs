@@ -257,6 +257,7 @@ const VISUAL_OPTIONAL = [
   'jsdelivrEndpoint',
   'exactMatch',
   'peakFrameHint',
+  'mirror', // gif only (M60): the shipped loop is flipped for its first set
   'inhaleSec',
   'exhaleSec',
   'blinkIntervalSec',
@@ -310,6 +311,132 @@ test('visual.type is legal; gif visuals carry a basename and peakFrameHint, svg_
     }
   }
   assert.equal(new Set(gifKeys).size, gifKeys.length, 'gif basenames are unique across exercises');
+});
+
+// --- M60: left/right is the STRETCHED side, and the picture shows it ---
+//
+// `phases[].side` names the side of the body that is being lengthened (the
+// badge 「左 · 1/2」 = "left side, set 1 of 2"), never the side the head or
+// the trunk moves toward. A third-party loop stretches ONE side of its
+// figure and cannot switch; `visual.mirror` says whether the raw asset has
+// to be flipped (scaleX(-1)) while the FIRST set is on screen, so the figure
+// always stretches the side the badge names:
+//   mirror === (the asset's native stretched side !== phases' first side)
+
+// The phases of a bilateral exercise that carry a side, in order.
+const sidedPhases = (ex) => ex.phases.filter((p) => 'side' in p);
+const firstSideOf = (ex) => sidedPhases(ex)[0]?.side ?? null;
+
+// What the shipped loops actually show at their locked pose (the frame after
+// the slowest transition nearest peakFrameHint = frame 4 of 12), read off the
+// frames as Chrome's ImageDecoder composes them — the only decode the overlay
+// ever shows (a PIL-style decode composes these GIFs' disposal differently):
+//   shoulder_1 (neck):  the figure faces the viewer, the head goes to the
+//                       IMAGE-left shoulder = the figure's RIGHT shoulder →
+//                       the figure's left neck is the lengthened one (the
+//                       motion the cue narrates: 「把头带向右肩，感到左侧脖子拉长」);
+//   waist_1 (side):     the trunk bends toward the image-left = the figure's
+//                       right → the left lat is lengthened (and highlighted);
+//   finger_1 (wrist):   the figure is turned to its own right (the face in
+//                       profile toward the image-left), so the arm nearest
+//                       the viewer — on the image-right — is the figure's
+//                       LEFT: that is the extended, pulled-back arm with the
+//                       highlighted forearm flexors.
+// The convention throughout is anatomical: the badge names the side of the
+// figure's (and so of the copying user's) body that is being stretched.
+const NATIVE_STRETCHED_SIDE = {
+  neck_side_stretch: 'left',
+  side_stretch: 'left',
+  wrist_flexor_stretch: 'left',
+};
+const SIDE_WORD = { left: '左', right: '右' };
+const otherSide = (side) => (side === 'left' ? 'right' : 'left');
+
+test('visual.mirror is a boolean that flips the raw GIF exactly when it stretches the other side', () => {
+  for (const ex of data.exercises) {
+    const where = `"${ex.id}" visual.mirror`;
+    if ('mirror' in ex.visual) {
+      assert.equal(typeof ex.visual.mirror, 'boolean', `${where} is a boolean when present`);
+    }
+    if (ex.visual.type !== 'gif') {
+      assert.ok(!('mirror' in ex.visual), `${where}: only gif visuals carry a mirror flag`);
+      continue;
+    }
+    assert.ok('mirror' in ex.visual, `${where} is declared on every gif exercise`);
+    const first = firstSideOf(ex);
+    if (first === null) {
+      // a symmetric loop (both arms / both calves) has no side to match
+      assert.equal(ex.visual.mirror, false, `${where}: a symmetric loop is never flipped`);
+      continue;
+    }
+    const native = NATIVE_STRETCHED_SIDE[ex.id];
+    assert.ok(native, `${where}: the asset's native side is recorded in this test`);
+    assert.equal(
+      ex.visual.mirror,
+      native !== first,
+      `${where} ⇔ the raw GIF stretches ${SIDE_WORD[native]} while the first set is ${SIDE_WORD[first]}`,
+    );
+  }
+  // every sided gif exercise is covered by the table above
+  const sided = data.exercises.filter((ex) => ex.visual.type === 'gif' && firstSideOf(ex) !== null).map((ex) => ex.id);
+  assert.deepEqual(sorted(sided), sorted(Object.keys(NATIVE_STRETCHED_SIDE)));
+});
+
+// The spoken cue of a unilateral stretch, read as a direction: a phrase that
+// names the lengthened side outright (「感到左侧脖子拉长」), and a phrase that
+// names where the head/trunk goes (「把头带向右肩」 — the OPPOSITE side is the
+// one that lengthens). '' when the cue names no side (「一侧」「对侧」): such
+// a script constrains no order.
+function stretchedSideFromCue(text) {
+  const lengthened = /(左|右)侧[^，。！？;；]{0,10}?(?:拉长|拉开)/.exec(text);
+  const toward = /(?:带向|倒向|压向|推向|侧向|向)([左右])肩/.exec(text);
+  const wordOf = (match) => (match ? (match[1] === '左' ? 'left' : 'right') : null);
+  return { lengthened: wordOf(lengthened), toward: wordOf(toward) };
+}
+
+test('bilateral phases name the stretched side the spoken cue describes', () => {
+  // the reader recognises both phrasings before it is trusted (non-vacuous)
+  const neck = stretchedSideFromCue('呼气，用手掌的重量轻轻把头带向右肩，感到左侧脖子拉长。');
+  assert.deepEqual(neck, { lengthened: 'left', toward: 'right' });
+  assert.deepEqual(stretchedSideFromCue('呼气向一侧弯，感觉对侧肋骨到腰际被拉开。'), { lengthened: null, toward: null });
+  assert.deepEqual(stretchedSideFromCue('站起来，一侧手臂向前伸直，另一只手把四指向回轻轻扳。'), { lengthened: null, toward: null });
+
+  const bilateral = data.exercises.filter((ex) => firstSideOf(ex) !== null);
+  assert.equal(bilateral.length, 3, 'the three unilateral stretches carry sides');
+  for (const ex of bilateral) {
+    const sides = sidedPhases(ex);
+    const sets = [...new Set(ex.phases.map((p) => p.set))];
+    assert.equal(sets.length, 2, `${ex.id}: two sets, one per side`);
+    for (const set of sets) {
+      const ofSet = sides.filter((p) => p.set === set);
+      assert.equal(ofSet.length, 4, `${ex.id}: every phase of set ${set} carries the side`);
+      assert.equal(new Set(ofSet.map((p) => p.side)).size, 1, `${ex.id}: set ${set} is one side`);
+    }
+    assert.equal(sides[0].side, otherSide(sides.at(-1).side), `${ex.id}: the second set is the other side`);
+    // a side only ever changes with the set
+    for (let i = 1; i < sides.length; i++) {
+      if (sides[i].set === sides[i - 1].set) assert.equal(sides[i].side, sides[i - 1].side, `${ex.id}: side is constant inside a set`);
+    }
+
+    // the script decides: the first hold lengthens the side the voice names
+    const cues = ex.introCues.map((cue) => stretchedSideFromCue(cue.text));
+    const lengthened = cues.find((cue) => cue.lengthened)?.lengthened ?? null;
+    const toward = cues.find((cue) => cue.toward)?.toward ?? null;
+    if (lengthened && toward) {
+      assert.equal(lengthened, otherSide(toward), `${ex.id}: the script is anatomically coherent (head to one shoulder, the other side lengthens)`);
+    }
+    const expected = lengthened ?? (toward ? otherSide(toward) : null);
+    const firstHold = ex.phases.find((p) => p.kind === 'hold');
+    if (expected) {
+      assert.equal(firstHold.side, expected, `${ex.id}: the first hold stretches the ${SIDE_WORD[expected]} side the cue describes`);
+    } else {
+      assert.ok(['left', 'right'].includes(firstHold.side), `${ex.id}: the cue names no side; the order is free`);
+    }
+  }
+  // the one script that names a side is the neck stretch: 「带向右肩，感到左侧脖子拉长」
+  const neckStretch = data.exercises.find((ex) => ex.id === 'neck_side_stretch');
+  assert.equal(neckStretch.phases.find((p) => p.kind === 'hold').side, 'left');
+  assert.equal(sidedPhases(neckStretch).at(-1).side, 'right', 'set 2 is then the right side');
 });
 
 // --- policy + shared audio ---

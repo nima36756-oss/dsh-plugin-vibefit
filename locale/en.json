@@ -1,35 +1,41 @@
 {
   "meta": {
-    "title": "VibeFit desk break",
-    "description": "Shows a guided desk-stretch break in the overlay while DeepSeek Harness thinks, with a built-in, muted-by-default voice coach covering five daily pain points.",
+    "title": "Vibefit micro-breaks",
+    "description": "Evidence-based micro-breaks that surface while DeepSeek Harness thinks: a 10-second preview you can skip, 11 coached moves muted by default, contraindications and evidence notes included.",
     "detail": "docs/DETAIL.md"
   },
   "pill": {
-    "pillIdle": "Desk break",
-    "pillDone": "Done for today"
+    "pillLabel": "vibefit"
   },
   "hub": {
-    "hubTitle": "Five desk-job pain points",
-    "hubSubtitle": "Pick any pain point to start now · only a full set counts for today",
-    "hubSubtitleDone": "Today's goal is complete · feel free to practice any area again",
+    "hubTitleTemplate": "vibefit · today {done}/9",
+    "hubSubtitle": "Pick any move to start now · a full run counts toward today's total",
+    "hubSubtitleDone": "Today's breaks are all done · feel free to practice any move again",
     "hubNote": "Stored locally · DSH_HOME/vibefit/",
     "randomStart": "Random unfinished move",
-    "domainDone": "✓ Done today",
-    "domainTodo": "To do",
+    "moveDone": "Done today",
+    "moveHelp": "Contraindications & evidence",
+    "evidenceTag": "Evidence",
     "close": "Close"
   },
+  "preview": {
+    "previewText": "The AI is still thinking — stand up for a quick break?",
+    "previewNext": "Up next",
+    "previewSkip": "Skip"
+  },
   "practice": {
-    "stepLabels": ["1. Get ready", "2. Feel it", "3. Don'ts"],
     "countdownHint": "until the key points fold away",
     "skip": "Skip intro, start now →",
     "muteHintMuted": "Muted by default · tap the speaker for the voice coach",
     "muteHintUnmuted": "Voice coach is on",
-    "gifLoading": "Loading the continuous demo...",
+    "gifLoading": "Loading the demo...",
     "gifError": "Demo library unreachable — follow the voice and key points",
     "peekTitle": "Key points",
     "peekClose": "Hide",
+    "contraindicationTag": "Caution",
     "helpHint": "Show key points",
     "immersing": "Immersed",
+    "phaseDone": "Done",
     "muteOn": "Mute",
     "muteOff": "Unmute",
     "celebrateClosing": "closing automatically",

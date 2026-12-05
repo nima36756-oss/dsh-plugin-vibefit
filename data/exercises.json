@@ -24,7 +24,7 @@
     },
     "uiCopy": {
       "pillLabel": "● vibefit",
-      "hubTitleTemplate": "vibefit · 今日 {done}/9"
+      "hubTitleTemplate": "vibefit · 今日 {done}/9 次"
     }
   },
   "commonAudio": {
@@ -777,7 +777,8 @@
         "gif": "assets/gifs/shoulder_1.gif",
         "jsdelivrEndpoint": "/api/en/muscles/levator-scapulae.json",
         "exactMatch": "side push neck stretch",
-        "peakFrameHint": 0.5
+        "peakFrameHint": 0.5,
+        "mirror": false
       },
       "timeline": {
         "bellStartAtSec": 0,
@@ -814,56 +815,56 @@
       "phases": [
         {
           "set": 1,
-          "side": "right",
+          "side": "left",
           "kind": "move",
           "startSec": 21.79,
           "endSec": 25.24
         },
         {
           "set": 1,
-          "side": "right",
+          "side": "left",
           "kind": "hold",
           "startSec": 25.24,
           "endSec": 45.24
         },
         {
           "set": 1,
-          "side": "right",
+          "side": "left",
           "kind": "relax",
           "startSec": 45.24,
           "endSec": 47.44
         },
         {
           "set": 1,
-          "side": "right",
+          "side": "left",
           "kind": "rest",
           "startSec": 47.44,
           "endSec": 49.44
         },
         {
           "set": 2,
-          "side": "left",
+          "side": "right",
           "kind": "move",
           "startSec": 49.44,
           "endSec": 53.09
         },
         {
           "set": 2,
-          "side": "left",
+          "side": "right",
           "kind": "hold",
           "startSec": 53.09,
           "endSec": 73.09
         },
         {
           "set": 2,
-          "side": "left",
+          "side": "right",
           "kind": "relax",
           "startSec": 73.09,
           "endSec": 75.29
         },
         {
           "set": 2,
-          "side": "left",
+          "side": "right",
           "kind": "rest",
           "startSec": 75.29,
           "endSec": 77.29
@@ -894,7 +895,8 @@
         "gif": "assets/gifs/waist_1.gif",
         "jsdelivrEndpoint": "/api/en/categories/stretching.json",
         "exactMatch": "standing lateral stretch",
-        "peakFrameHint": 0.5
+        "peakFrameHint": 0.5,
+        "mirror": true
       },
       "timeline": {
         "bellStartAtSec": 0,
@@ -1012,7 +1014,8 @@
         "gif": "assets/gifs/shoulder_2.gif",
         "jsdelivrEndpoint": "/api/en/muscles/upper-back.json",
         "exactMatch": "upper back stretch",
-        "peakFrameHint": 0.5
+        "peakFrameHint": 0.5,
+        "mirror": false
       },
       "timeline": {
         "bellStartAtSec": 0,
@@ -1146,7 +1149,8 @@
         "gif": "assets/gifs/finger_1.gif",
         "jsdelivrEndpoint": "/api/en/muscles/forearms.json",
         "exactMatch": "side wrist pull stretch",
-        "peakFrameHint": 0.5
+        "peakFrameHint": 0.5,
+        "mirror": true
       },
       "timeline": {
         "bellStartAtSec": 0,
@@ -1263,7 +1267,8 @@
         "gif": "assets/gifs/leg_1.gif",
         "jsdelivrEndpoint": "/api/en/muscles/calves.json",
         "exactMatch": "bodyweight standing calf raise",
-        "peakFrameHint": 0.5
+        "peakFrameHint": 0.5,
+        "mirror": false
       },
       "timeline": {
         "bellStartAtSec": 0,

@@ -38,11 +38,12 @@ const DAY_KEY = dayKeyOf(START_MS);
 
 // Minimal exercise library (hydrate stores it as-is). The reducer reads the
 // v2 contract — `policy`, `tiers`, each exercise's `tier` and its v2
-// timeline (practiceStartSec / bellDoneAtSec) — and tolerates the id-keyed
-// `exercises` map. The overlay renders exactly the v2 fields the shipped
-// library carries (visual, introCues, phases, postureLabel,
-// contraindication); no v1 field remains, so a renderer still reading one
-// (painDomains, gifId, step2At/onboardingSec, …) fails here.
+// timeline (practiceStartSec / bellDoneAtSec) — over `exercises[]`, the
+// array the shipped library carries (M53: an id-keyed map is tolerated
+// nowhere). The overlay renders exactly the v2 fields the shipped library
+// carries (visual, introCues, phases, postureLabel, contraindication); no v1
+// field remains, so a renderer still reading one (painDomains, gifId,
+// step2At/onboardingSec, …) fails here.
 const DATA_FIXTURE = {
   schemaVersion: '2.0.0',
   policy: {
@@ -59,8 +60,8 @@ const DATA_FIXTURE = {
     },
   },
   tiers: { light: ['waist_a'], medium: [], heavy: [] },
-  exercises: {
-    waist_a: {
+  exercises: [
+    {
       id: 'waist_a',
       tier: 'light',
       skeleton: 'stretch_bilateral2',
@@ -93,7 +94,7 @@ const DATA_FIXTURE = {
         { set: 2, side: 'left', kind: 'relax', startSec: 48.05, endSec: 50.05 },
       ],
     },
-  },
+  ],
 };
 
 // Host state envelope (v2: tier lists + break timestamp) as GET
@@ -1001,7 +1002,7 @@ test('audio-ref-detach-between-renders-does-not-reload', async () => {
   assert.equal(tree.props['data-view'], 'pill');
   findByClass(tree, 'vibefit-pill')[0].props.onClick();
   tree = render();
-  findByClass(tree, 'vibefit-move')[0].props.onClick();
+  findByClass(tree, 'vibefit-move-start')[0].props.onClick();
   tree = render();
   assert.equal(tree.props['data-view'], 'practice');
   assert.equal(audio.loads, 1, 'exactly one load when the track mounts');
@@ -1028,7 +1029,8 @@ test('audio-ref-detach-between-renders-does-not-reload', async () => {
 // live stutter was made of.
 function makeFakeAudio() {
   let time = 0;
-  return {
+  const listeners = new Map();
+  const audio = {
     src: '',
     muted: false,
     loop: true,
@@ -1048,11 +1050,13 @@ function makeFakeAudio() {
     load() {
       this.loads += 1;
       this.paused = true;
+      this.ended = false; // as in a browser: a new source is not "ended"
       time = 0;
     },
     play() {
       this.plays += 1;
       this.paused = false;
+      this.ended = false;
       return Promise.resolve();
     },
     pause() {
@@ -1061,7 +1065,25 @@ function makeFakeAudio() {
     advance(sec) {
       if (!this.paused) time += sec;
     },
+    addEventListener(type, fn) {
+      listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+    },
+    removeEventListener(type, fn) {
+      listeners.set(type, (listeners.get(type) ?? []).filter((entry) => entry !== fn));
+    },
+    // The element ran to its end: the media event a real <audio> fires.
+    emit(type) {
+      if (type === 'ended') {
+        this.ended = true;
+        this.paused = true;
+      }
+      for (const fn of [...(listeners.get(type) ?? [])]) fn();
+    },
+    listenerCount(type) {
+      return (listeners.get(type) ?? []).length;
+    },
   };
+  return audio;
 }
 
 // Mount the registered overlay with React-18 commit order (render → refs →
@@ -1118,7 +1140,7 @@ async function startUnmutedPractice() {
   assert.equal(ui.viewMode(), 'pill');
   ui.click('vibefit-pill');
   ui.render();
-  ui.click('vibefit-move');
+  ui.click('vibefit-move-start');
   ui.render();
   assert.equal(ui.viewMode(), 'practice');
   assert.equal(audio.loads, 1, 'the track loaded once');
@@ -1241,14 +1263,259 @@ test('overlay-random-start-is-a-no-op-when-everything-is-done', async () => {
   findByClass(tree, 'vibefit-pill')[0].props.onClick();
   tree = component();
   assert.equal(tree.props['data-view'], 'hub');
-  // Four of the day's nine breaks are logged, so the hub's random pick is
-  // still enabled (it disables on the budget; Task 4 derives it from the
-  // picker); the guard that holds is the handler: nothing eligible for an
-  // automatic pick → the pick is null → no session starts.
-  assert.equal(findByClass(tree, 'vibefit-random')[0].props.disabled, false);
+  // Light's dailyMax is spent and the fixture has nothing else: the picker
+  // has nothing left, so the random pick is disabled (M52: `disabled` derives
+  // from pickUnfinished(...) === null, not from the day's total budget — only
+  // 4 of the 9 daily breaks are logged).
+  assert.equal(findByClass(tree, 'vibefit-random')[0].props.disabled, true, 'nothing eligible to pick → disabled');
+  // A disabled button never clicks in a browser; the handler stays a no-op
+  // too, so a programmatic dispatch starts nothing either.
   findByClass(tree, 'vibefit-random')[0].props.onClick();
   tree = component();
   assert.equal(tree.props['data-view'], 'hub', 'still in the hub: the pick found nothing eligible');
+});
+
+test('random-button-disabled-when-day-spent', async () => {
+  // M52: the hub's random pick is disabled exactly when the automatic picker
+  // has nothing left (pickUnfinished(...) === null). Light is the fixture's
+  // only tier (dailyMax 4, dailyMin 2).
+  const mount = async (light) => {
+    const commitReact = makeCommittingReact();
+    const env = freshClient(
+      {
+        onStateGet: () =>
+          okJson({ version: 2, dayKey: DAY_KEY, completedByTier: { light, medium: [], heavy: [] }, lastBreakEndAt: 0, isMuted: true }),
+      },
+      commitReact.React,
+    );
+    const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
+    env.client.apply(ctx);
+    await settle();
+    const component = ctx.slots.registrations[0].component;
+    const render = () => {
+      commitReact.beginRender();
+      return component();
+    };
+    let tree = render();
+    findByClass(tree, 'vibefit-pill')[0].props.onClick();
+    tree = render();
+    const snapshot = commitReact.snapshot();
+    return {
+      random: findByClass(tree, 'vibefit-random')[0],
+      spent: env.seal.pickUnfinished(snapshot, snapshot.data, () => 0) === null,
+    };
+  };
+  const four = await mount(['waist_a', 'waist_a', 'waist_a', 'waist_a']);
+  assert.equal(four.spent, true, "light's dailyMax reached: the picker is out of moves");
+  assert.equal(four.random.props.disabled, true, '4 of the 9 daily breaks logged, yet nothing to pick → disabled');
+  const three = await mount(['waist_a', 'waist_a', 'waist_a']);
+  assert.equal(three.spent, false);
+  assert.equal(three.random.props.disabled, false, 'one light re-do left → enabled');
+  const none = await mount([]);
+  assert.equal(none.random.props.disabled, false, 'a fresh day → enabled');
+});
+
+// ── v2 preview (Task 4): the announcement cue, the skip cue, the input gate ──
+
+const RUNNING = new Map([['s1', { running: true, pendingInteraction: undefined }]]);
+const IDLE = new Map([['s1', { running: false, pendingInteraction: undefined }]]);
+const PREVIEW_CUE = 'vibefit-assets/audio/common_preview.mp3';
+const SKIP_CUE = 'vibefit-assets/audio/common_skip.mp3';
+
+// An unmuted overlay on a fresh day (the fake <audio> starts unmuted), mounted
+// like the master-clock tests: commit-ordered renders around a controllable
+// element. The library is the single-exercise fixture.
+async function mountPreviewable() {
+  const commitReact = makeCommittingReact();
+  const env = freshClient(
+    {
+      onStateGet: () =>
+        okJson({ version: 2, dayKey: DAY_KEY, completedByTier: { light: [], medium: [], heavy: [] }, lastBreakEndAt: 0, isMuted: false }),
+    },
+    commitReact.React,
+  );
+  const status = makeSessionStatus();
+  const ctx = makeCtx({ sessionStatus: status });
+  env.client.apply(ctx);
+  await settle(); // library hydrated
+  const audio = makeFakeAudio();
+  const ui = mountAudioHarness(env, commitReact, ctx, audio);
+  ui.render();
+  assert.equal(ui.viewMode(), 'pill');
+  assert.equal(audio.loads, 0, 'the pill owns no audio');
+  return { env, audio, ui, status };
+}
+
+// The AI starts thinking: 250ms ticks until the preview pops (the gate: 8s
+// running, idle since mount, no break yet today).
+function enterPreview({ ui, status }) {
+  status.publish(RUNNING);
+  let steps = 0;
+  while (ui.viewMode() !== 'preview' && steps < 100) {
+    ui.step(0);
+    steps += 1;
+  }
+  assert.equal(ui.viewMode(), 'preview', `the preview is up (after ${steps} ticks)`);
+  return steps;
+}
+
+// The turn ends and a new one begins, so the one-pop-per-turn lock releases
+// and the preview can pop again.
+function nextTurn(context) {
+  context.status.publish(IDLE);
+  for (let i = 0; i < 8; i++) context.ui.step(0); // > 1s all-idle: the turn is over
+  return enterPreview(context);
+}
+
+test('preview-plays-common-preview-once', async () => {
+  const context = await mountPreviewable();
+  const { audio, ui } = context;
+  const steps = enterPreview(context);
+  assert.ok(steps >= 32, `the 8s waiting gate held (${steps} × 250ms)`);
+
+  // Entering the preview puts the announcement cue on THE shared <audio>.
+  assert.equal(audio.src, PREVIEW_CUE, 'src = vibefit-assets/audio/common_preview.mp3');
+  assert.equal(audio.loads, 1, 'loaded once, on entry');
+  assert.equal(audio.plays, 1, 'and started once');
+  assert.equal(audio.paused, false);
+  assert.equal(audio.loop, false, 'a cue never loops');
+
+  // The cue (7.44s) is shorter than the countdown (10s): ticks never reload
+  // or restart it — 20 ticks = 5s into the countdown.
+  for (let i = 0; i < 20; i++) ui.step(0.25);
+  assert.equal(ui.viewMode(), 'preview', 'still counting down');
+  assert.equal(audio.currentTime, 5, 'the cue ran on the element undisturbed');
+  assert.equal(audio.loads, 1, 'no reload on a tick');
+  assert.equal(audio.plays, 1, 'no restart on a tick');
+  assert.equal(audio.seeks, 0, 'a free-running cue is never re-positioned');
+
+  // … not even once it has run to its end: it is a one-shot.
+  audio.emit('ended');
+  ui.step(0);
+  assert.equal(audio.plays, 1, 'an ended one-shot cue is not replayed');
+  assert.equal(audio.paused, true, 'the element stays ended');
+  assert.equal(audio.listenerCount('ended'), 0, 'the preview leaves no ended-listener behind');
+
+  // The countdown runs out → the practice takes the element over.
+  let guard = 0;
+  while (ui.viewMode() === 'preview' && guard++ < 100) ui.step(0);
+  assert.equal(ui.viewMode(), 'practice', '10s without input → the practice begins');
+  assert.equal(audio.src, 'vibefit-assets/audio/waist_a.mp3', "the session's own track");
+  assert.equal(audio.loads, 2, 'loaded over the cue');
+  assert.equal(audio.plays, 2);
+});
+
+test('preview-cancel-plays-common-skip', async () => {
+  const context = await mountPreviewable();
+  const { env, audio, ui } = context;
+  enterPreview(context);
+  assert.equal(audio.src, PREVIEW_CUE);
+  const loadsBefore = audio.loads;
+
+  // Any input — here a keydown — cancels the preview; the reducer emits
+  // {to:'ui', op:'skip-audio'} and the short skip cue takes the element.
+  env.doc.fire('keydown');
+  ui.render();
+  assert.equal(ui.viewMode(), 'pill', 'back to the pill');
+  assert.equal(audio.src, SKIP_CUE, 'src = vibefit-assets/audio/common_skip.mp3');
+  assert.equal(audio.loads, loadsBefore + 1, 'loaded once');
+  assert.equal(audio.paused, false, 'playing');
+  const playsAfterSkip = audio.plays;
+  for (let i = 0; i < 4; i++) ui.step(0.25);
+  assert.equal(audio.loads, loadsBefore + 1, 'ticks never reload the cue');
+  assert.equal(audio.plays, playsAfterSkip, 'nor restart it');
+
+  // Released when the cue ends …
+  audio.emit('ended');
+  ui.render();
+  assert.equal(audio.paused, true, 'the element is released after `ended`');
+  assert.equal(env.timers.pendingTimeouts().length, 0, 'and the fallback timer is gone');
+  assert.equal(audio.listenerCount('ended'), 0);
+  // … and never played twice.
+  ui.step(0.25);
+  ui.render();
+  assert.equal(audio.loads, loadsBefore + 1);
+  assert.equal(audio.plays, playsAfterSkip);
+  assert.equal(ui.viewMode(), 'pill', 'a skip never starts a practice');
+
+  // The fallback: a cue whose `ended` never fires is released after 2.5s.
+  nextTurn(context);
+  assert.equal(audio.src, PREVIEW_CUE, 'the next preview announces again');
+  const loadsAtSkip = audio.loads;
+  ui.click('vibefit-preview-skip'); // the card's 「跳过」 button
+  assert.equal(ui.viewMode(), 'pill');
+  ui.render(); // the cue is armed by the dispatch and placed by the audio effect
+  assert.equal(audio.src, SKIP_CUE);
+  assert.equal(audio.loads, loadsAtSkip + 1, 'loaded once');
+  assert.equal(audio.paused, false, 'playing');
+  const fallback = env.timers.pendingTimeouts();
+  assert.equal(fallback.length, 1, 'a release timer guards the cue');
+  assert.equal(fallback[0].ms, 2500);
+  env.timers.runPendingTimeouts();
+  ui.render();
+  assert.equal(audio.paused, true, 'released by the timer');
+  assert.equal(audio.listenerCount('ended'), 0, 'the timer path detaches the listener too');
+});
+
+test('input-during-preview-dispatches-input', () => {
+  const env = freshClient();
+  const status = makeSessionStatus();
+  const ctx = makeCtx({ sessionStatus: status });
+  const store = makeStore(env.seal, () => env.clockState.now);
+  const events = recordEvents(store);
+  const effects = [];
+  store.onEffect((effect) => effects.push(effect));
+  env.seal.wireSession(ctx, store);
+
+  // Hydrate, the AI starts thinking, 8s of ticks → the preview is up.
+  let now = START_MS;
+  store.dispatch({
+    type: 'hydrate',
+    now,
+    data: DATA_FIXTURE,
+    record: { version: 2, dayKey: DAY_KEY, completedByTier: { light: [], medium: [], heavy: [] }, lastBreakEndAt: 0, isMuted: true },
+  });
+  status.publish(RUNNING);
+  const tick = (count) => {
+    for (let i = 0; i < count; i++) {
+      now += 250;
+      env.setClock(now);
+      store.dispatch({ type: 'tick', now });
+    }
+  };
+  tick(32);
+  assert.equal(store.getSnapshot().viewMode, 'preview', 'the preview is up');
+
+  // A key while it counts down is "no, thanks": the page listener dispatches
+  // exactly `input` (the reducer owns the cancel).
+  events.length = 0;
+  env.doc.fire('keydown');
+  assert.deepEqual(plain(events), [{ type: 'input' }], 'keydown → one input event, nothing else');
+  assert.deepEqual(plain(effects), [{ to: 'ui', op: 'skip-audio' }], 'the reducer answers with the skip cue');
+  let state = store.getSnapshot();
+  assert.equal(state.viewMode, 'pill');
+  assert.equal(state.preview, null);
+  assert.equal(state.session, null, 'no practice, no credit');
+  assert.equal(state.triggeredThisTurn, true, 'the turn stays locked');
+  assert.equal(state.lastInputAt, now, 'the input is stamped (the idle gate restarts)');
+
+  // A pointer press does the same — in the next turn, the preview pops again.
+  status.publish(IDLE);
+  tick(6);
+  status.publish(RUNNING);
+  tick(32);
+  assert.equal(store.getSnapshot().viewMode, 'preview', 'the preview again in the next turn');
+  events.length = 0;
+  env.doc.fire('pointerdown');
+  assert.deepEqual(plain(events), [{ type: 'input' }], 'pointerdown → input');
+  assert.equal(store.getSnapshot().viewMode, 'pill');
+
+  // Outside a preview the same keydown is a plain input stamp: no effect.
+  events.length = 0;
+  effects.length = 0;
+  env.doc.fire('keydown');
+  assert.deepEqual(plain(events), [{ type: 'input' }]);
+  assert.deepEqual(plain(effects), [], 'nothing is skipped when no preview is up');
 });
 
 test('dispatcher-subscribe-calls-once-and-unsubscribes', () => {

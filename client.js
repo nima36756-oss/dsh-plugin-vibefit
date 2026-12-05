@@ -106,14 +106,13 @@ window.__ModuleLoader__.load({
       return rekeyed;
     }
 
-    // The exercise library as a list. v2 ships `exercises[]`; an id-keyed
-    // map is tolerated so a not-yet-migrated consumer (and its fixtures)
-    // keeps working — the reducer only ever looks exercises up by id.
+    // The exercise library as a list. v2 ships `exercises[]` and nothing
+    // else counts (M53): the id-keyed map v1 tolerated is no library — its
+    // exercises are simply not there, so nothing can start from it.
     function exerciseList(data) {
       if (!data || typeof data !== 'object') return [];
       const list = data.exercises;
-      if (Array.isArray(list)) return list;
-      return list && typeof list === 'object' ? Object.values(list) : [];
+      return Array.isArray(list) ? list : [];
     }
 
     function findExercise(data, id) {
@@ -834,9 +833,10 @@ window.__ModuleLoader__.load({
 
     /**
      * planAudioCommands(prev, next, opts) → cmd[]
-     *   prev: {src, muted, paused, currentTime}  — the element now
-     *   next: {src, elapsedMs, isMuted, playing, freeRunning} — the surface
-     *     we want (freeRunning: let the element run to its end, never seek)
+     *   prev: {src, muted, paused, currentTime, ended?}  — the element now
+     *   next: {src, elapsedMs, isMuted, playing, freeRunning, once?} — the
+     *     surface we want (freeRunning: let the element run to its end, never
+     *     seek; once: a short cue that must not restart once it has ended)
      *   opts: {driftSec} (default 0.22; only the unmute edge is corrected)
      *   cmd ∈ 'load' | 'play' | 'pause' | {seek:mSec} | {setMuted:bool} | {setLoop:false}
      */
@@ -870,6 +870,11 @@ window.__ModuleLoader__.load({
         return cmds;
       }
 
+      // A one-shot cue (the preview announcement) that ran to its end stays
+      // ended: it is shorter than the countdown it announces, and the tail of
+      // that countdown is silent by design.
+      const spent = !!next.once && !!prev.ended && !loaded;
+
       // (d) muted keep-playing: never pause/seek while muted — the element
       // runs inaudibly so it stays in sync. But a muted element that is not
       // running (freshly loaded, or stalled) must be STARTED: muted playback
@@ -878,7 +883,7 @@ window.__ModuleLoader__.load({
       // paused for the whole muted session and the first unmute had to
       // cold-start it.
       if (nMuted) {
-        if (loaded || prev.paused) cmds.push('play');
+        if (!spent && (loaded || prev.paused)) cmds.push('play');
         return cmds;
       }
 
@@ -898,6 +903,7 @@ window.__ModuleLoader__.load({
         return cmds;
       }
       if (next.playing) {
+        if (spent) return cmds; // a spent one-shot cue is never restarted
         // `load()` leaves the element paused, so a loaded source also starts.
         if (loaded || prev.paused) cmds.push('play');
       } else {
@@ -1366,6 +1372,29 @@ window.__ModuleLoader__.load({
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+/* ── the pill rail (v2, design §5): collapsed against the right screen edge
+   by default — a 6px rounded handle is all that shows — and slid out on
+   hover, while the overlay says it is open (data-pill-open) or while it
+   holds keyboard focus. It sits flush with the edge (right: 0) on purpose:
+   the handle is what stays visible AND the expanded pill keeps the hovering
+   pointer inside it (a 24px margin would make hover flicker). The hub,
+   preview and practice cards are untouched: they keep the 24px margin. ── */
+.vibefit-overlay[data-view="pill"] {
+  right: 0;
+  transform: translateX(calc(100% - 6px));
+  transition: transform 0.25s ease;
+}
+.vibefit-overlay[data-view="pill"]:hover,
+.vibefit-overlay[data-view="pill"][data-pill-open="true"],
+.vibefit-overlay[data-view="pill"]:focus-within { transform: none; }
+/* The handle is white on whatever the host paints behind it: a crisper ring
+   and a soft glow to its left keep the 6px findable on a light page. */
+.vibefit-overlay[data-view="pill"] .vibefit-pill {
+  box-shadow:
+    0 12px 30px -6px rgba(15, 23, 42, 0.12),
+    0 0 0 1px rgba(15, 23, 42, 0.14),
+    -6px 0 16px -6px rgba(15, 23, 42, 0.3);
+}
 
 /* ── card shell: studio-card rounded-[24px] (L193 / L229) ── */
 .vibefit-overlay[data-view="hub"],
@@ -1383,6 +1412,45 @@ window.__ModuleLoader__.load({
 }
 .vibefit-overlay[data-view="practice"],
 .vibefit-overlay[data-view="celebrating"] { width: 416px; }
+
+/* ── preview card (v2, design §5): a 260px card with the announcement, the
+   countdown in big type and 「跳过」 ── */
+.vibefit-overlay[data-view="preview"] {
+  width: 260px;
+  background: #FFFFFF;
+  border-radius: 24px;
+  overflow: hidden;
+  box-shadow:
+    0 28px 70px -14px rgba(15, 23, 42, 0.16),
+    0 10px 24px -8px rgba(15, 23, 42, 0.07),
+    0 0 0 1px rgba(15, 23, 42, 0.07);
+}
+.vibefit-preview { padding: 18px 18px 16px; background: #FFFFFF; }
+.vibefit-preview-text { font-size: 14px; font-weight: 600; color: #0F172A; line-height: 1.5; }
+.vibefit-preview-move { margin-top: 4px; font-size: 11px; color: #64748B; line-height: 1.333; }
+.vibefit-preview-countdown {
+  margin-top: 10px;
+  font-size: 44px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: #0F172A;
+  font-variant-numeric: tabular-nums;
+}
+.vibefit-preview .vibefit-countdown-unit { margin-left: 4px; font-size: 14px; }
+.vibefit-preview-skip {
+  margin-top: 12px;
+  padding: 6px 14px;
+  border-radius: 12px;
+  background: #0F172A;
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 0.15s ease;
+}
+.vibefit-preview-skip:hover { background: #1E293B; }
+.vibefit-preview .vibefit-progress { margin-top: 14px; border-radius: 9999px; }
 
 /* ── speaker / close (w-8 h-8 rounded-full; L203–208, L249–258, L1141–1156) ── */
 .vibefit-mute,
@@ -1413,31 +1481,20 @@ window.__ModuleLoader__.load({
   border-bottom: 1px solid #F1F5F9;
 }
 .vibefit-hub-head-text { min-width: 0; }
-.vibefit-hub-title-row { display: flex; align-items: center; gap: 8px; }
-.vibefit-hub-title { font-size: 15px; font-weight: 600; color: #0F172A; line-height: 1.333; }
-.vibefit-hub-progress {
-  padding: 2px 8px;
-  border-radius: 9999px;
-  background: #F0FDFA;
-  color: #0F766E;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
-  font-size: 11px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
+.vibefit-hub-title { font-size: 15px; font-weight: 600; color: #0F172A; line-height: 1.333; white-space: nowrap; }
 .vibefit-hub-subtitle { margin-top: 2px; font-size: 11px; color: #94A3B8; line-height: 1.333; }
 
-/* ── hub move list (v2 transitional: one flat grid in data.tiers order,
-   no tier words; Task 4 re-lays the hub out) ── */
-.vibefit-hub-list { padding: 14px; max-height: 380px; overflow-y: auto; }
+/* ── hub move list (v2): one flat grid in data.tiers order (light first), no
+   tier word or icon anywhere. A tile is a start button (zhName + posture +
+   ✓ once done) with a small ? beside it; an open ? shows a detail line
+   under the tile (contraindication + evidence summary). ── */
+.vibefit-hub-list { padding: 14px; max-height: 420px; overflow-y: auto; }
 .vibefit-hub-list::-webkit-scrollbar { width: 5px; height: 5px; }
 .vibefit-hub-list::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 9999px; }
 .vibefit-move-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .vibefit-move {
   position: relative;
   min-width: 0;
-  padding: 7px 28px 7px 10px;
   border-radius: 12px;
   background: #F8FAFC;
   border: 1px solid rgba(226, 232, 240, 0.6);
@@ -1446,6 +1503,14 @@ window.__ModuleLoader__.load({
 }
 .vibefit-move:hover { background: #F1F5F9; }
 .vibefit-move[data-done="true"] { border-color: rgba(153, 246, 228, 0.8); background: rgba(240, 253, 250, 0.3); }
+.vibefit-move-start {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 30px 7px 10px;
+  border-radius: 12px;
+  text-align: left;
+}
 .vibefit-move-name {
   display: block;
   overflow: hidden;
@@ -1459,11 +1524,47 @@ window.__ModuleLoader__.load({
 .vibefit-move-done {
   position: absolute;
   top: 6px;
-  right: 8px;
+  right: 26px;
   font-size: 11px;
   font-weight: 600;
   color: #0D9488;
 }
+.vibefit-move-help {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  color: #94A3B8;
+  font-size: 11px;
+  font-weight: 600;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.vibefit-move-help:hover,
+.vibefit-move-help[data-open="true"] { background: #E2E8F0; color: #0F172A; }
+/* the open ?: a full-width line right under its tile */
+.vibefit-move-detail {
+  grid-column: 1 / -1;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  box-shadow: 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.vibefit-detail-line { display: flex; align-items: flex-start; gap: 6px; color: #334155; }
+.vibefit-detail-line + .vibefit-detail-line,
+.vibefit-detail-cite { margin-top: 6px; }
+.vibefit-detail-contra { color: #B45309; }
+.vibefit-detail-tag { flex: none; padding: 0 6px; border-radius: 9999px; font-size: 10px; font-weight: 600; line-height: 16px; }
+.vibefit-detail-contra-tag { background: #FEF3C7; color: #B45309; }
+.vibefit-detail-evidence-tag { background: #F0FDFA; color: #0F766E; }
+.vibefit-detail-cite { font-size: 10px; color: #94A3B8; }
 
 /* ── hub foot (L216–225) ── */
 .vibefit-hub-foot {
@@ -1568,6 +1669,12 @@ window.__ModuleLoader__.load({
   -webkit-user-drag: none;
 }
 .vibefit-gif[data-pending="true"] { display: none; } /* mounted (so it loads) but unseen until onLoad */
+/* ── M60: the picture shows the side the badge names ──
+   A third-party loop stretches one side of its figure only; while the badge
+   names the other side the canvas/img is mirrored. The wrapper keeps its own
+   orientation: its loading spinner and hint text would read backwards. */
+.vibefit-media-mirrored .vibefit-canvas,
+.vibefit-media-mirrored .vibefit-gif { transform: scaleX(-1); }
 
 /* ── v2 visual shell: one wrapper per media area, the mode says what is
    inside (canvas | img | svg | ring) and the state where it is ── */
@@ -1843,6 +1950,7 @@ window.__ModuleLoader__.load({
   .vibefit-overlay[data-view="hub"],
   .vibefit-overlay[data-view="practice"],
   .vibefit-overlay[data-view="celebrating"] { transition: none; }
+  .vibefit-overlay[data-view="pill"] { transition: none; }
 }
 `;
 
@@ -1882,14 +1990,15 @@ window.__ModuleLoader__.load({
     }
 
     // ═════════════════════════════════════════════════════════════════════
-    // Overlay renderer (Task 8; v2 migration: Task 3)
+    // Overlay renderer (Task 8; v2 migration: Tasks 3 and 4)
     //
     // renderVibeFit(h, ui, data, str, handlers, view) → vdom is pure: `h` is
     // React.createElement, `ui` the store snapshot, `data` the exercise
-    // library (v2: `exercises[]`, `tiers`, `policy`), `str` merged over the
-    // Chinese defaults below (Task 9 layers ctx.locale over these keys),
-    // `handlers` the callbacks and `view` the component-local UI state
-    // ({peekOpen, gifStatus}).
+    // library (v2: `exercises[]`, `tiers`, `policy`, `commonAudio`), `str`
+    // merged over the Chinese defaults below (locale/*.json mirror these
+    // keys; the library's policy.uiCopy wins for the pill label and the hub
+    // title), `handlers` the callbacks and `view` the component-local UI
+    // state ({peekOpen, gifStatus, pillOpen, hubHelp}).
     //
     // v2 — one timeline for text, picture and sound. Every second below is
     // `session.elapsedMs / 1000`, the audio clock: an ABSOLUTE timeline
@@ -1901,27 +2010,42 @@ window.__ModuleLoader__.load({
     //     timeline.bellDoneAtSec ("完成");
     //   - "today n/N" counts the completion log (Σ completedByTier[tier]
     //     .length) against the policy's dailyTargetTotal (Σ dailyMax);
+    //   - the pill is a rail collapsed against the right edge (design §5),
+    //     the preview card announces the next break for 10s and any input
+    //     drops it, and the hub lists the moves flat in data.tiers order —
+    //     no tier word, icon or code — with a `?` per tile for the
+    //     contraindication and the evidence summary;
     //   - the media area branches on visual.type: gif → the WebCodecs frame
     //     locker on a <canvas> (<img> without ImageDecoder), svg_2frame →
     //     an inline <svg> driven by data-phase, breath_ring / eye_halo /
     //     palm_halo → rings driven by the phase. Every failure ends in the
-    //     ring placeholder and the countdown keeps running.
+    //     ring placeholder and the countdown keeps running. A gif loop that
+    //     stretches one side of its figure is mirrored (visual.mirror, M60)
+    //     while the badge names the other side.
     // The visual components are function components (they own effects:
     // fetch → decode, SVG adoption, the rAF frame loop); the card head,
     // onboarding panel and HUD stay plain vdom mirroring the v1 prototype.
-    // The hub is a transitional flat list (Task 4 re-lays it out).
     // ═════════════════════════════════════════════════════════════════════
 
     const DEFAULT_STRINGS = {
-      pillIdle: '工位放松',
-      pillDone: '今日已放松',
-      hubTitle: '五大久坐痛点放松',
-      hubSubtitle: '点选任意痛点立即跟练 · 完整做完才计入今日达成',
-      hubSubtitleDone: '今日目标已全部达成 · 仍可点击任意部位自由加练',
+      // pill + hub (v2): the library's policy.uiCopy is the source of the
+      // pill label and the hub title template; these are the fallbacks.
+      pillLabel: 'vibefit',
+      hubTitleTemplate: 'vibefit · 今日 {done}/9 次', // {done} = today's completions (R18/M61)
+      hubSubtitle: '点选任意一节立即跟练 · 完整做完计入今日次数',
+      hubSubtitleDone: '今日的次数已全部完成 · 仍可点击任意动作自由加练',
       hubNote: '本地存储 · DSH_HOME/vibefit/',
       randomStart: '随机抽一节跟练',
       moveDone: '今日已完成', // the ✓ on a move done today (title)
+      moveHelp: '禁忌与证据说明', // a hub tile's ? (title + aria-label)
+      evidenceTag: '证据', // the tag before an evidence summary
       close: '关闭',
+      // preview card (v2): the announcement's fallback text (the library's
+      // commonAudio.common_preview.text wins), the "next up" prefix, the button
+      previewText: 'AI 还在思考，要不要站起来松一下？',
+      previewNext: '接下来',
+      previewSkip: '跳过',
+      // practice card
       countdownHint: '后收起提示进入纯净跟练',
       skip: '跳过要点，直接开始 →',
       muteHintMuted: '默认静音 · 点右上角喇叭听女声讲解',
@@ -2010,11 +2134,39 @@ window.__ModuleLoader__.load({
       return count;
     }
 
-    const isLogged = (record, id) =>
-      TIER_ORDER.some((tier) => {
-        const list = record?.completedByTier?.[tier];
-        return Array.isArray(list) && list.includes(id);
-      });
+    /** isDone(record, ex) → whether `ex` is in today's completion log under
+     *  its OWN tier (the log is kept per tier; a re-do adds an entry, the ✓
+     *  stays one per move). */
+    function isDone(record, ex) {
+      const tier = ex?.tier;
+      const list = record?.completedByTier?.[tier];
+      return typeof tier === 'string' && Array.isArray(list) && list.includes(ex.id);
+    }
+
+    // ── the library's copy (policy.uiCopy) over the Chinese defaults ──
+
+    /** uiCopyOf(data, key, s) → policy.uiCopy[key] when the library carries
+     *  a non-empty string there, else the default `s[key]`. */
+    function uiCopyOf(data, key, s) {
+      const value = data?.policy?.uiCopy?.[key];
+      return typeof value === 'string' && value.trim() !== '' ? value : s[key];
+    }
+
+    /** hubTitle(data, doneCount, s) → policy.uiCopy.hubTitleTemplate with
+     *  every `{done}` replaced by the completion count (R18/M61: the title
+     *  counts breaks done, light re-dos included). */
+    function hubTitle(data, doneCount, s) {
+      return uiCopyOf(data, 'hubTitleTemplate', s).replace(/\{done\}/g, String(doneCount));
+    }
+
+    /** pillTitle(label) → the pill's visible label: uiCopy.pillLabel without
+     *  a leading bullet glyph (「● vibefit」→「vibefit」) — the dot span draws
+     *  the bullet. Never empty: a label that is only a bullet shows as is. */
+    function pillTitle(label) {
+      const text = String(label ?? '');
+      const stripped = text.replace(/^[●•⋅·]\s*/, '').trim();
+      return stripped !== '' ? stripped : text.trim();
+    }
 
     /** dayBudget(data) → the "今日 n/N" denominator: the policy's
      *  dailyTargetTotal when it carries one, else Σ quotas.dailyMax (the
@@ -2072,27 +2224,38 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // ── pill (prototype L181–190) ──
+    // ── pill (v2: a rail collapsed against the right edge, design §5) ──
+    // 「● vibefit」 + n/9 — one label for every state (uiCopy.pillLabel; the
+    // count says the rest), a <button> so Tab reaches the collapsed rail and
+    // Enter/Space opens the hub in one go (the overlay's handler keeps the
+    // rail out and toggles the hub together).
 
-    function pillDom(h, doneCount, total, s, handlers) {
-      const title = total > 0 && doneCount >= total ? s.pillDone : s.pillIdle;
+    function pillDom(h, doneCount, total, data, s, handlers, open) {
+      const title = pillTitle(uiCopyOf(data, 'pillLabel', s));
       return h(
         'button',
         {
           className: 'vibefit-pill',
           type: 'button',
           'data-vibefit-pill': 'true',
+          'aria-label': title,
+          'aria-expanded': open ? 'true' : 'false',
           onClick: () => handlers.onPillClick?.(),
         },
-        h('span', { className: 'vibefit-pill-dot' }),
+        h('span', { className: 'vibefit-pill-dot', 'aria-hidden': 'true' }),
         h('span', { className: 'vibefit-pill-title' }, title),
         h('span', { className: 'vibefit-pill-badge' }, `${doneCount}/${total}`),
       );
     }
 
-    // ── hub (transitional v2 list; Task 4 re-lays it out) ──
-    // The moves go down in `data.tiers` order and nothing names a tier: a
-    // move shows its zhName + postureLabel, a ✓ once it is in today's log.
+    // ── hub (v2) ──
+    // One flat grid in `data.tiers` order (light first); nothing names a
+    // tier — no word, icon, id or code. A tile is the move's zhName +
+    // postureLabel with a ✓ once it is in today's log, plus a `?` that opens
+    // a detail line under the tile: the contraindication (AC-v2-7) and the
+    // evidence summary in plain words. The title counts completions
+    // (R18/M61); the random pick is disabled exactly when the automatic
+    // picker has nothing left (M52).
 
     function tierOrder(data) {
       const tiers = data?.tiers && typeof data.tiers === 'object' ? data.tiers : {};
@@ -2102,9 +2265,12 @@ window.__ModuleLoader__.load({
       return { tiers, ordered };
     }
 
-    function hubDom(h, record, data, doneCount, total, s, handlers) {
+    function hubDom(h, record, data, doneCount, total, s, handlers, view) {
       const { tiers, ordered } = tierOrder(data);
       const allDone = total > 0 && doneCount >= total;
+      // M52: `disabled` follows the picker, not the day's total budget.
+      const nothingToPick = pickUnfinished({ record }, data, () => 0) === null;
+      const helpId = typeof view?.hubHelp === 'string' ? view.hubHelp : null;
 
       const head = h(
         'div',
@@ -2112,43 +2278,50 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'vibefit-hub-head-text' },
-          h(
-            'div',
-            { className: 'vibefit-hub-title-row' },
-            h('h3', { className: 'vibefit-hub-title' }, s.hubTitle),
-            h('span', { className: 'vibefit-hub-progress' }, `今日 ${doneCount}/${total}`),
-          ),
+          h('h3', { className: 'vibefit-hub-title' }, hubTitle(data, doneCount, s)),
           h('p', { className: 'vibefit-hub-subtitle' }, allDone ? s.hubSubtitleDone : s.hubSubtitle),
         ),
         h('div', { className: 'vibefit-hub-actions' }, muteButton(h, !!record.isMuted, s, handlers), closeButton(h, s, handlers)),
       );
 
-      const moves = [];
+      const tiles = [];
       for (const tier of ordered) {
         const ids = Array.isArray(tiers[tier]) ? tiers[tier] : [];
         for (const id of ids) {
           const ex = findExercise(data, id);
           if (!ex) continue;
-          const done = isLogged(record, id);
-          moves.push(
+          const done = isDone(record, ex);
+          const open = helpId === id;
+          tiles.push(
             h(
-              'button',
-              {
-                className: 'vibefit-move',
-                type: 'button',
-                'data-vibefit-move': id,
-                'data-done': done ? 'true' : 'false',
-                key: id,
-                onClick: () => handlers.onStart?.(id),
-              },
-              h('span', { className: 'vibefit-move-name' }, ex.zhName),
-              ex.postureLabel ? h('span', { className: 'vibefit-move-posture' }, ex.postureLabel) : null,
-              done ? h('span', { className: 'vibefit-move-done', title: s.moveDone }, '✓') : null,
+              'div',
+              { className: 'vibefit-move', 'data-vibefit-move': id, 'data-done': done ? 'true' : 'false', key: id },
+              h(
+                'button',
+                { className: 'vibefit-move-start', type: 'button', onClick: () => handlers.onStart?.(id) },
+                h('span', { className: 'vibefit-move-name' }, ex.zhName),
+                ex.postureLabel ? h('span', { className: 'vibefit-move-posture' }, ex.postureLabel) : null,
+                done ? h('span', { className: 'vibefit-move-done', title: s.moveDone }, '✓') : null,
+              ),
+              h(
+                'button',
+                {
+                  className: 'vibefit-move-help',
+                  type: 'button',
+                  title: s.moveHelp,
+                  'aria-label': `${s.moveHelp}：${ex.zhName}`,
+                  'aria-expanded': open ? 'true' : 'false',
+                  'data-open': open ? 'true' : 'false',
+                  onClick: () => handlers.onToggleHubHelp?.(id),
+                },
+                '?',
+              ),
             ),
+            open ? moveDetailDom(h, ex, s, `detail-${id}`) : null,
           );
         }
       }
-      const list = h('div', { className: 'vibefit-hub-list', key: 'hub-list' }, h('div', { className: 'vibefit-move-grid' }, ...moves));
+      const list = h('div', { className: 'vibefit-hub-list', key: 'hub-list' }, h('div', { className: 'vibefit-move-grid' }, ...tiles));
 
       const foot = h(
         'div',
@@ -2156,13 +2329,46 @@ window.__ModuleLoader__.load({
         h('span', { className: 'vibefit-hub-note' }, s.hubNote),
         h(
           'button',
-          { className: 'vibefit-random', type: 'button', disabled: allDone, onClick: () => handlers.onRandomStart?.() },
+          { className: 'vibefit-random', type: 'button', disabled: nothingToPick, onClick: () => handlers.onRandomStart?.() },
           icon(h, 'shuffle', 'vibefit-icon'),
           s.randomStart,
         ),
       );
 
       return [head, list, foot];
+    }
+
+    // The open `?` of a hub tile (a full-width line under the tile): the
+    // contraindication and the evidence summary — never the evidence
+    // grade/label or the exercise code: they encode the tier the UI must
+    // not name (AC-v2-6).
+    function moveDetailDom(h, ex, s, key) {
+      const contraindication = typeof ex?.contraindication === 'string' ? ex.contraindication : '';
+      const summary = typeof ex?.evidence?.summary === 'string' ? ex.evidence.summary : '';
+      const citations = (Array.isArray(ex?.evidence?.citations) ? ex.evidence.citations : []).filter(
+        (item) => typeof item === 'string' && item !== '',
+      );
+      return h(
+        'div',
+        { className: 'vibefit-move-detail', 'data-vibefit-detail': ex?.id, key },
+        contraindication
+          ? h(
+              'p',
+              { className: 'vibefit-detail-line vibefit-detail-contra' },
+              h('span', { className: 'vibefit-detail-tag vibefit-detail-contra-tag' }, s.contraindicationTag),
+              contraindication,
+            )
+          : null,
+        summary
+          ? h(
+              'p',
+              { className: 'vibefit-detail-line' },
+              h('span', { className: 'vibefit-detail-tag vibefit-detail-evidence-tag' }, s.evidenceTag),
+              summary,
+            )
+          : null,
+        citations.length > 0 ? h('p', { className: 'vibefit-detail-cite' }, citations.join(' · ')) : null,
+      );
     }
 
     // ── practice card: head / media / onboarding / HUD / completion ──
@@ -2211,14 +2417,38 @@ window.__ModuleLoader__.load({
 
     // The wrapper every visual renders: data-visual = the library's
     // visual.type, data-mode = what is inside (canvas | img | svg | ring),
-    // data-visual-state = loading | ready | error.
-    function visualShell(h, ex, mode, state, s, ...children) {
-      return h(
-        'div',
-        { className: 'vibefit-visual', 'data-visual': visualType(ex), 'data-mode': mode, 'data-visual-state': state },
-        ...(state === 'loading' ? [loadingDom(h, s)] : []),
-        ...children,
-      );
+    // data-visual-state = loading | ready | error. For a gif (canvas | img)
+    // data-mirrored says whether the frame is flipped (M60, see
+    // visualFlipped); a flipped wrapper also carries the class the CSS keys on.
+    function visualShell(h, ex, mode, state, s, phase, ...children) {
+      const attrs = { className: 'vibefit-visual', 'data-visual': visualType(ex), 'data-mode': mode, 'data-visual-state': state };
+      if (mode === 'canvas' || mode === 'img') {
+        const flipped = visualFlipped(ex, phase);
+        attrs['data-mirrored'] = flipped ? 'true' : 'false';
+        if (flipped) attrs.className = 'vibefit-visual vibefit-media-mirrored';
+      }
+      return h('div', attrs, ...(state === 'loading' ? [loadingDom(h, s)] : []), ...children);
+    }
+
+    // ── M60: which side of the picture is on screen ──
+    // `phases[].side` names the STRETCHED side (the badge 「左 · 1/2」 = "the
+    // left side, set 1 of 2"). A third-party loop stretches ONE side of its
+    // figure and cannot switch, so the picture is flipped (CSS scaleX(-1) on
+    // the canvas/img) while the badge names the other side: the first side
+    // of the loop follows `visual.mirror` (true = the raw asset stretches the
+    // other side), every further side is the flipped picture. Without a phase
+    // (onboarding, the done bell) the first set's picture is shown, so the
+    // figure does not jump when the practice begins. A symmetric loop (no
+    // sided phase) and every non-gif visual are never flipped.
+    const sidedPhases = (ex) => (Array.isArray(ex?.phases) ? ex.phases : []).filter((phase) => sideLabel(phase?.side) !== '');
+
+    function visualFlipped(ex, phase) {
+      if (visualType(ex) !== 'gif') return false;
+      const sides = sidedPhases(ex);
+      if (sides.length === 0) return false;
+      const wanted = sideLabel(phase?.side) ? phase.side : sides[0].side;
+      const mirror = ex?.visual?.mirror === true;
+      return sides.findIndex((sided) => sided.side === wanted) > 0 ? !mirror : mirror;
     }
 
     // ── GIF: the <img> path (no WebCodecs) ──
@@ -2236,6 +2466,7 @@ window.__ModuleLoader__.load({
         'img',
         status,
         s,
+        phase,
         h('img', {
           className: 'vibefit-gif',
           key: 'gif',
@@ -2447,6 +2678,7 @@ window.__ModuleLoader__.load({
           'img',
           imgStatus,
           s,
+          phase,
           h('img', {
             className: 'vibefit-gif',
             key: 'gif',
@@ -2465,6 +2697,7 @@ window.__ModuleLoader__.load({
         'canvas',
         ready ? 'ready' : 'loading',
         s,
+        phase,
         h('canvas', {
           className: 'vibefit-canvas',
           role: 'img',
@@ -2647,7 +2880,7 @@ window.__ModuleLoader__.load({
       }, [attr, status]);
 
       if (status === 'error') return h(RingVisual, { ex, tSec, phase, s, handlers, kind: 'fallback', state: 'error' });
-      return visualShell(h, ex, 'svg', status, s, h('div', { className: 'vibefit-svg-stage', 'data-phase': attr, ref: setStage }));
+      return visualShell(h, ex, 'svg', status, s, null, h('div', { className: 'vibefit-svg-stage', 'data-phase': attr, ref: setStage }));
     }
 
     // ── breathing ring / eye halo / palm halo / placeholder ──
@@ -2782,6 +3015,7 @@ window.__ModuleLoader__.load({
         'ring',
         state,
         s,
+        null,
         h(
           'div',
           { className: 'vibefit-ring-stage' },
@@ -2809,10 +3043,10 @@ window.__ModuleLoader__.load({
     }
 
     // Media stage (prototype L286–343): 160px in onboarding → 256px in
-    // practice. The hidden <audio> rides along in the static tree (its ref
-    // is the overlay's stable attach callback); the visual sits next to it.
+    // practice. (The hidden <audio> is NOT here: since v2 it is the overlay
+    // root's first child in every view, so the preview announcement and the
+    // skip cue play through the very element the practice uses.)
     function mediaDom(h, ex, tSec, phase, s, handlers, view, stage, extras) {
-      const audio = h('audio', { className: 'vibefit-audio', preload: 'auto', ref: handlers.onAttachAudio });
       let visual;
       if (visualType(ex) === 'gif' && !canDecodeGif()) {
         visual = gifImgDom(h, ex, tSec, phase, s, handlers, view);
@@ -2823,7 +3057,6 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'vibefit-media', key: 'media', 'data-phase': stage, 'data-visual': visualType(ex) },
-        audio,
         visual,
         ...(extras || []),
       );
@@ -3020,10 +3253,12 @@ window.__ModuleLoader__.load({
     // L1676–1680): covers the media area, never the whole card. The log is
     // written when the celebration ends, so the count excludes this break.
     function celebratingDom(h, ex, doneCount, total, s) {
+      // The count is today's completions (R18/M61) — the number the hub title
+      // shows, 次 included.
       const sub =
         total > 0 && doneCount >= total
-          ? `今日 ${doneCount}/${total} 全部达成 · ${s.celebrateAllDone}`
-          : `今日保养进度 ${doneCount} / ${total} · ${s.celebrateClosing}`;
+          ? `今日 ${doneCount} / ${total} 次 · ${s.celebrateAllDone}`
+          : `今日 ${doneCount} / ${total} 次 · ${s.celebrateClosing}`;
       return h(
         'div',
         { className: 'vibefit-celebrating', key: 'celebrating' },
@@ -3033,9 +3268,40 @@ window.__ModuleLoader__.load({
       );
     }
 
+    // The 10s announcement card (v2, design §5): the cue's own sentence, the
+    // move that is about to start, the countdown in big type and 「跳过」.
+    // Nothing else sits on it: any pointer or key is "no, thanks" already
+    // (wireSession dispatches `input` for both).
+    function previewDom(h, ui, data, s, handlers) {
+      const remainingMs = Number(ui?.preview?.remainingMs);
+      const left = Number.isFinite(remainingMs) ? remainingMs : 0;
+      const seconds = Math.max(0, Math.ceil(left / 1000));
+      const ex = ui?.preview ? findExercise(data, ui.preview.id) : null;
+      const countdownSec = Number(data?.policy?.previewCountdownSeconds);
+      const fraction = countdownSec > 0 ? Math.min(1, Math.max(0, left / (countdownSec * 1000))) : 0;
+      const text =
+        typeof data?.commonAudio?.common_preview?.text === 'string' ? data.commonAudio.common_preview.text : s.previewText;
+      return h(
+        'div',
+        { className: 'vibefit-preview', key: 'preview' },
+        h('p', { className: 'vibefit-preview-text' }, text),
+        ex ? h('p', { className: 'vibefit-preview-move' }, `${s.previewNext}：${ex.zhName}`) : null,
+        h(
+          'div',
+          { className: 'vibefit-countdown-group' },
+          h('span', { className: 'vibefit-preview-countdown', role: 'timer' }, String(seconds)),
+          h('span', { className: 'vibefit-countdown-unit' }, 's'),
+        ),
+        h('button', { className: 'vibefit-preview-skip', type: 'button', onClick: () => handlers.onPreviewSkip?.() }, s.previewSkip),
+        h('div', { className: 'vibefit-progress' }, h('div', { className: 'vibefit-progress-fill', style: { width: pctText(fraction * 100) } })),
+      );
+    }
+
     /** renderVibeFit(h, ui, data, str, handlers, view) → vdom.
-     *  A practice/celebrating snapshot whose session id is not in the library
-     *  renders the bare overlay root (the reducer never starts one). */
+     *  view: {peekOpen, gifStatus, pillOpen, hubHelp} — the overlay's
+     *  component-local UI state (never the reducer's). A practice/celebrating
+     *  snapshot whose session id is not in the library renders the bare
+     *  overlay root (the reducer never starts one). */
     function renderVibeFit(h, ui, data, str, handlers = {}, view = {}) {
       const s = { ...DEFAULT_STRINGS, ...(str || {}) };
       const viewMode = ui?.viewMode || 'pill';
@@ -3045,7 +3311,9 @@ window.__ModuleLoader__.load({
 
       let body = null;
       if (viewMode === 'hub') {
-        body = hubDom(h, record, data, doneCount, total, s, handlers);
+        body = hubDom(h, record, data, doneCount, total, s, handlers, view);
+      } else if (viewMode === 'preview') {
+        body = previewDom(h, ui, data, s, handlers);
       } else if (viewMode === 'practice' || viewMode === 'celebrating') {
         const session = ui?.session;
         const ex = session ? findExercise(data, session.id) : null;
@@ -3065,15 +3333,18 @@ window.__ModuleLoader__.load({
           ];
         }
       } else {
-        // pill (default)
-        body = pillDom(h, doneCount, total, s, handlers);
+        // pill (default): the collapsed rail, unless the overlay says it is open
+        body = pillDom(h, doneCount, total, data, s, handlers, !!view?.pillOpen);
       }
 
-      return h(
-        'div',
-        { className: 'vibefit-overlay', 'data-vibefit-overlay': 'true', 'data-view': viewMode },
-        ...(Array.isArray(body) ? body : [body]),
-      );
+      // The one shared <audio> is the root's FIRST child in every view: same
+      // position → the same element for React → its ref never detaches. The
+      // preview announcement and the skip cue play through it just like a
+      // practice track.
+      const audio = h('audio', { className: 'vibefit-audio', preload: 'auto', key: 'audio', ref: handlers.onAttachAudio });
+      const rootAttrs = { className: 'vibefit-overlay', 'data-vibefit-overlay': 'true', 'data-view': viewMode };
+      if (viewMode === 'pill') rootAttrs['data-pill-open'] = view?.pillOpen ? 'true' : 'false';
+      return h('div', rootAttrs, audio, ...(Array.isArray(body) ? body : [body]));
     }
 
     // ═════════════════════════════════════════════════════════════════════
@@ -3084,13 +3355,41 @@ window.__ModuleLoader__.load({
     // through planAudioCommands to the attached element.
     // ═════════════════════════════════════════════════════════════════════
 
-    function audioTarget(state) {
+    // The shared cues of the v2 preview: the library's commonAudio names them
+    // (the host whitelists exactly those basenames); these are the fallbacks.
+    const PREVIEW_AUDIO_BASENAME = 'common_preview.mp3';
+    const SKIP_AUDIO_BASENAME = 'common_skip.mp3';
+    // How long the skip cue may hold the <audio> when its `ended` never fires.
+    const SKIP_RELEASE_MS = 2500;
+
+    /** commonAudioSource(data, key, fallbackName) → 'vibefit-assets/audio/<basename>'. */
+    const commonAudioSource = (data, key, fallbackName) =>
+      `${AUDIO_BASE}/${basename(data?.commonAudio?.[key]?.file) || fallbackName}`;
+
+    // A short shared cue: free-running (never positioned) and one-shot.
+    const commonAudioTarget = (state, key, fallbackName, isMuted) => ({
+      src: commonAudioSource(state?.data, key, fallbackName),
+      elapsedMs: 0,
+      isMuted,
+      playing: true,
+      freeRunning: true,
+      once: true,
+    });
+
+    /** audioTarget(state, opts) → the surface the <audio> should show.
+     *  opts.skip: while nothing else wants the element, the skip cue the
+     *  reducer asked for ({to:'ui', op:'skip-audio'}) takes it. */
+    function audioTarget(state, opts = {}) {
       const session = state?.session;
-      // The library is an `exercises[]` array (v2); an id-keyed map is still
-      // tolerated. The track name is the exercise id (every audioFile is
+      // The library is `exercises[]` (M53: an id-keyed map is no library).
+      // The track name is the exercise id (every audioFile is
       // `assets/audio/<id>.mp3`).
       const ex = session && state?.data ? findExercise(state.data, session.id) : null;
       const view = state?.viewMode;
+      const isMuted = !!state?.record?.isMuted;
+      // v2 preview: the announcement cue, ONE-shot — it is shorter than the
+      // countdown it announces and the tail of the countdown is silent.
+      if (view === 'preview') return commonAudioTarget(state, 'common_preview', PREVIEW_AUDIO_BASENAME, isMuted);
       // The track keeps running through the 850ms completion overlay so the
       // ~4s outro chime after practiceEndSec finishes (prototype
       // markCurrentDomainCompleted lets the outro play). It is released only
@@ -3098,10 +3397,11 @@ window.__ModuleLoader__.load({
       // the planner pauses. During celebrating `elapsedMs` is frozen at the
       // crossing tick, so the tail is `freeRunning`: never re-positioned.
       const active = !!session && !!ex && (view === 'practice' || view === 'celebrating');
+      if (!active && opts.skip) return commonAudioTarget(state, 'common_skip', SKIP_AUDIO_BASENAME, isMuted);
       return {
         src: active ? `${AUDIO_BASE}/${session.id}.mp3` : '',
         elapsedMs: active ? Number(session.elapsedMs) || 0 : 0,
-        isMuted: !!state?.record?.isMuted,
+        isMuted,
         playing: active && !state?.pending,
         freeRunning: active && view === 'celebrating',
       };
@@ -3153,48 +3453,111 @@ window.__ModuleLoader__.load({
       return function OverlayComponent() {
         const React = require('react');
         const state = React.useSyncExternalStore(store.subscribe, store.getSnapshot);
+        const viewMode = state?.viewMode ?? 'pill';
 
         // Component-local UI state — pure presentation, never in the
-        // reducer: the peek popover and the <img> fallback's load status.
-        // Both are keyed to the session they belong to, so a new session
-        // resets them on the next render without an effect.
+        // reducer. The peek popover and the <img> fallback's load status are
+        // keyed to the session they belong to, so a new session resets them
+        // on the next render without an effect. The v2 shell adds the rail
+        // the user pulled out (data-pill-open), the hub tile whose ? is open
+        // and the skip cue's slot (0 = none; every skip-audio effect bumps it).
         const sessionId = state?.session?.id ?? null;
         const [peek, setPeek] = React.useState({ id: null, open: false });
         const [gif, setGif] = React.useState({ id: null, status: 'loading' });
+        const [pillOpen, setPillOpen] = React.useState(false);
+        const [hubHelp, setHubHelp] = React.useState({ id: null });
+        const [skipSlot, setSkipSlot] = React.useState(0);
+        // Ref-like holders through useState initialisers (the wiring tests'
+        // React doubles implement useState/useEffect only).
+        const [lastView] = React.useState(() => ({ current: null }));
+        const [skipHold] = React.useState(() => ({ current: null }));
         const view = {
           peekOpen: peek.id === sessionId && peek.open,
           gifStatus: gif.id === sessionId ? gif.status : 'loading',
+          pillOpen: viewMode === 'pill' && pillOpen,
+          hubHelp: hubHelp.id,
         };
 
-        // Unmount only: release the audio element.
+        // Unmount only: release the audio element and the skip cue's guards.
         React.useEffect(
           () => () => {
+            if (skipHold.current) skipHold.current.release();
             if (audioEl) audioEl.pause();
           },
           [],
         );
 
+        // The reducer's `{to:'ui', op:'skip-audio'}` (a preview was skipped):
+        // arm the skip cue. Subscribed once, released with the component.
+        React.useEffect(
+          () =>
+            store.onEffect((effect) => {
+              if (effect.to === 'ui' && effect.op === 'skip-audio') setSkipSlot((slot) => slot + 1);
+            }),
+          [],
+        );
+
+        // The rail the user pulled out tucks itself away when the hub closes.
         React.useEffect(() => {
-          const next = audioTarget(state);
+          if (lastView.current === 'hub' && viewMode === 'pill') setPillOpen(false);
+          lastView.current = viewMode;
+        }, [viewMode]);
+
+        React.useEffect(() => {
+          const base = audioTarget(state);
+          // The skip cue only ever takes an idle element: a practice that
+          // starts while it plays claims the element and the cue yields.
+          const skipActive = skipSlot > 0 && !base.src;
+          const next = skipActive ? audioTarget(state, { skip: true }) : base;
           const prev = {
             src: prevSrc,
             muted: audioEl ? !!audioEl.muted : true,
             paused: audioEl ? !!audioEl.paused : true,
             currentTime: audioEl ? Number(audioEl.currentTime) || 0 : 0,
+            ended: audioEl ? !!audioEl.ended : false,
           };
           applyCommands(audioEl, planAudioCommands(prev, next), next);
           prevSrc = next.src;
+
+          if (skipActive && !skipHold.current) {
+            // Hold the element until the cue ends — or 2.5s at most, should
+            // the media event never fire — then hand it back (src '' → the
+            // planner pauses it).
+            const token = skipSlot;
+            const el = audioEl;
+            const release = () => {
+              const hold = skipHold.current;
+              if (!hold || hold.token !== token) return; // a stale call (timer and `ended` both fired)
+              skipHold.current = null;
+              clearTimeout(hold.timer);
+              if (el && typeof el.removeEventListener === 'function') el.removeEventListener('ended', release);
+              setSkipSlot(0);
+            };
+            const timer = setTimeout(release, SKIP_RELEASE_MS);
+            skipHold.current = { token, timer, release };
+            if (el && typeof el.addEventListener === 'function') el.addEventListener('ended', release);
+          } else if (!skipActive && skipHold.current) {
+            skipHold.current.release(); // something else took the element over
+          }
         });
 
         const handlers = {
-          onPillClick: () => store.dispatch({ type: 'toggle-hub' }),
+          // One click on the rail: it stays out AND the hub opens (design §5
+          // — never "slide out first, then click again").
+          onPillClick: () => {
+            setPillOpen(true);
+            store.dispatch({ type: 'toggle-hub' });
+          },
           onClose: () => store.dispatch({ type: 'close' }),
           onStart: (id) => store.dispatch({ type: 'start', id }),
           onSkip: () => store.dispatch({ type: 'skip' }),
+          // 「跳过」 on the preview card: an input like any key or pointer —
+          // the reducer drops the preview and asks for the skip cue.
+          onPreviewSkip: () => store.dispatch({ type: 'input' }),
           onToggleMute: () => store.dispatch({ type: 'toggle-mute' }),
-          // Random pick among UNFINISHED domains only (prototype
-          // triggerRandomUnfinishedNow → pickRandomExerciseFromPool(true));
-          // nothing left → no-op, the hub button is disabled anyway.
+          onToggleHubHelp: (id) => setHubHelp((current) => ({ id: current.id === id ? null : id })),
+          // Random pick among the moves the automatic picker may still offer
+          // (R18); nothing left → no-op, the hub button is disabled anyway.
           onRandomStart: () => {
             const id = pickUnfinished(state, state.data, Math.random);
             if (id) store.dispatch({ type: 'start', id });
@@ -3276,7 +3639,9 @@ window.__ModuleLoader__.load({
         progressLabel,
         loggedCount,
         dayBudget,
-        visuals: { canDecodeGif, gifSource, svgSource, svgPhaseAttr, sanitizeSvgElement, loadSvgElement, ringModel },
+        visuals: { canDecodeGif, gifSource, svgSource, svgPhaseAttr, sanitizeSvgElement, loadSvgElement, ringModel, visualFlipped },
+        uiCopy: { pillTitle, hubTitle, isDone },
+        DEFAULT_STRINGS,
         createDispatcher,
         wireSession,
         boot,

@@ -233,7 +233,8 @@ test('audio-plays-while-muted-on-load', () => {
 test('audio-target-reads-the-v2-exercise-array', () => {
   // The v2 library is an `exercises[]` array (Task 1); the audio target must
   // find the session's exercise there — otherwise `active` is false and the
-  // track never starts on the shipped data. The id-keyed map stays tolerated.
+  // track never starts on the shipped data. M53: the id-keyed map v1 shipped
+  // is tolerated nowhere — such a library simply has no exercises.
   const ex = { id: 'walk_break', audioFile: 'assets/audio/walk_break.mp3' };
   const arrayState = {
     viewMode: 'practice',
@@ -247,7 +248,7 @@ test('audio-target-reads-the-v2-exercise-array', () => {
   assert.equal(target.playing, true);
   assert.equal(target.freeRunning, false);
   const mapState = { ...arrayState, data: { exercises: { walk_break: ex } } };
-  assert.deepEqual(plain(audioTarget(mapState)), plain(target), 'the id-keyed map is still tolerated');
+  assert.equal(audioTarget(mapState).src, '', 'the id-keyed map is no library any more (M53): nothing to play');
   // an unknown session id releases the element
   const unknown = audioTarget({ ...arrayState, session: { id: 'nope', elapsedMs: 1000 } });
   assert.equal(unknown.src, '');
@@ -270,7 +271,7 @@ test('audio-continues-through-celebrating-then-releases-on-pill', () => {
   const state = (viewMode, { isMuted = false, session = { id: 'waist_1', elapsedMs: 50_200 } } = {}) => ({
     viewMode,
     record: { isMuted },
-    data: { exercises: { waist_1: ex } },
+    data: { exercises: [ex] },
     session,
   });
   const playing = { src: SRC, muted: false, paused: false, currentTime: 50.2 };

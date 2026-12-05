@@ -125,7 +125,7 @@ test('phase-at-boundaries', () => {
   assert.equal(phaseAt(neck, 47.44).kind, 'rest');
   assert.equal(phaseAt(neck, 49.44).kind, 'move', 'second set');
   assert.equal(phaseAt(neck, 60).set, 2);
-  assert.equal(phaseAt(neck, 60).side, 'left');
+  assert.equal(phaseAt(neck, 60).side, 'right', 'set 2 is the right side (M60: side = the stretched side)');
   assert.equal(phaseAt(neck, 77.29), null, 'at bellDoneAtSec the practice is over');
   assert.equal(phaseAt(neck, 400), null);
   // it returns the phases[] element itself (identity), not a copy
@@ -201,11 +201,14 @@ test('phase-label-vocabulary', () => {
 test('set-label-bilateral', () => {
   const { setLabel } = plannerClient;
   assert.equal(typeof setLabel, 'function', 'setLabel is exposed on __test');
+  // M60: `side` names the STRETCHED side. The neck script pulls the head to
+  // the right shoulder first (「带向右肩，感到左侧脖子拉长」), so set 1 is the
+  // left side and set 2 the right one.
   const neck = byId('neck_side_stretch');
-  assert.equal(setLabel(neck.phases[0], neck), '右 · 1/2');
-  assert.equal(setLabel(neck.phases[1], neck), '右 · 1/2', 'the whole first set');
-  assert.equal(setLabel(neck.phases[4], neck), '左 · 2/2');
-  assert.equal(setLabel(neck.phases[7], neck), '左 · 2/2');
+  assert.equal(setLabel(neck.phases[0], neck), '左 · 1/2');
+  assert.equal(setLabel(neck.phases[1], neck), '左 · 1/2', 'the whole first set');
+  assert.equal(setLabel(neck.phases[4], neck), '右 · 2/2');
+  assert.equal(setLabel(neck.phases[7], neck), '右 · 2/2');
   // side only → just the side; set only / neither → nothing
   assert.equal(setLabel({ side: 'left' }), '左');
   assert.equal(setLabel({ side: 'right' }), '右');
@@ -309,7 +312,7 @@ test('current-frame-index-follows-v2-phases', () => {
   assert.equal(currentFrameIndex(plan, neck, 46.34), 20, 'relax midpoint is halfway back (ease-in-out sine)');
   assert.equal(currentFrameIndex(plan, neck, 47.439), 0, 'relax ends on the opening frame');
   assert.equal(currentFrameIndex(plan, neck, 48), 0, 'rest stays on the opening frame');
-  // second set: the same curve, on the left side
+  // second set: the same curve, on the other side
   assert.equal(currentFrameIndex(plan, neck, 49.44), 0);
   assert.equal(currentFrameIndex(plan, neck, 60), 40);
   // outside every phase (onboarding, done bell) the figure waits at the start

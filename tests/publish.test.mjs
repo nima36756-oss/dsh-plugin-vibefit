@@ -3,11 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { loadClient } from './helpers/load-client.mjs';
 
 const packageDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const read = (file) => fs.readFileSync(path.join(packageDir, file), 'utf8');
 const exists = (file) => fs.existsSync(path.join(packageDir, file));
+
+// The overlay's string table (the render defaults the locale files mirror).
+const { DEFAULT_STRINGS } = loadClient();
 
 // A recursive, sorted structural key signature: the same signature for two
 // locales means every object carries the same keys at every depth (key-set
@@ -64,8 +68,39 @@ test('en and zh locale files share an identical key set at every depth', () => {
   delete enUi.meta;
   const zhUi = JSON.parse(JSON.stringify(zh));
   delete zhUi.meta;
-  assert.deepEqual(Object.keys(enUi).sort(), ['hub', 'pill', 'practice'], 'en UI buckets');
-  assert.deepEqual(Object.keys(zhUi).sort(), ['hub', 'pill', 'practice'], 'zh UI buckets');
+  assert.deepEqual(Object.keys(enUi).sort(), ['hub', 'pill', 'practice', 'preview'], 'en UI buckets');
+  assert.deepEqual(Object.keys(zhUi).sort(), ['hub', 'pill', 'practice', 'preview'], 'zh UI buckets');
+});
+
+test('locale UI leaves mirror the client DEFAULT_STRINGS key for key', () => {
+  // The dictionaries are kept in sync with the strings client.js renders
+  // with: every default has exactly one locale leaf, and no stale key outlives
+  // its string (the v1 pill/hub/domain keys are gone).
+  const keys = Object.keys(DEFAULT_STRINGS);
+  assert.ok(keys.length >= 25, `the client carries its string table (${keys.length} keys)`);
+  for (const lang of ['en', 'zh']) {
+    const locale = JSON.parse(read(`locale/${lang}.json`));
+    const ui = JSON.parse(JSON.stringify(locale));
+    delete ui.meta;
+    const leaves = new Map();
+    for (const [bucket, dict] of Object.entries(ui)) {
+      for (const [key, value] of Object.entries(dict)) {
+        assert.equal(typeof value, 'string', `${lang}.${bucket}.${key} is a string`);
+        assert.equal(leaves.has(key), false, `${lang}: "${key}" lives in one bucket only`);
+        leaves.set(key, bucket);
+      }
+    }
+    assert.deepEqual([...leaves.keys()].sort(), [...keys].sort(), `${lang}: the locale leaves ARE the client's default keys`);
+    // … and the copy the library owns keeps its contract in both languages
+    assert.ok(locale.hub.hubTitleTemplate.includes('{done}'), `${lang}: the hub title template keeps its {done} slot`);
+    if (lang === 'zh') {
+      assert.equal(locale.hub.hubTitleTemplate, DEFAULT_STRINGS.hubTitleTemplate, 'zh: the hub title template matches the client default');
+      assert.equal(locale.pill.pillLabel, DEFAULT_STRINGS.pillLabel, 'zh: the pill label matches the client default');
+    }
+  }
+  for (const stale of ['pillIdle', 'pillDone', 'hubTitle', 'domainDone', 'domainTodo', 'stepLabels']) {
+    assert.ok(!keys.includes(stale), `"${stale}" is no longer a client string`);
+  }
 });
 
 test('icon.svg is small, self-contained, and declares a viewBox', () => {
@@ -89,6 +124,26 @@ test('README.md carries the four mandated publish sections', () => {
       `README.md has a "## ${heading}" section`,
     );
   }
+});
+
+test('README.md describes v2: interruptible preview, min break interval, contraindications', () => {
+  const readme = read('README.md');
+  for (const phrase of ['10 秒', '30 分钟', '禁忌']) {
+    assert.ok(readme.includes(phrase), `README.md mentions 「${phrase}」`);
+  }
+  // the v2 contract in the reader's words: evidence, assets, privacy path
+  for (const phrase of ['vibefit', '循证', '经验性', '次', 'GIF', 'DSH_HOME']) {
+    assert.ok(readme.includes(phrase), `README.md mentions 「${phrase}」`);
+  }
+  assert.ok(!readme.includes('工位放松') && !readme.includes('五大久坐痛点'), 'README.md carries no v1 copy');
+});
+
+test('docs/DETAIL.md describes v2 like the README', () => {
+  const detail = read('docs/DETAIL.md');
+  for (const phrase of ['vibefit', '10 秒', '30 分钟', '禁忌']) {
+    assert.ok(detail.includes(phrase), `docs/DETAIL.md mentions 「${phrase}」`);
+  }
+  assert.ok(!detail.includes('工位放松') && !detail.includes('五大久坐痛点'), 'docs/DETAIL.md carries no v1 copy');
 });
 
 test('package.json files whitelist covers every new publish artifact', () => {

@@ -1,35 +1,41 @@
 {
   "meta": {
-    "title": "VibeFit 工位放松",
-    "description": "等待时在覆盖层弹出工位放松跟练，内置默认静音的女声教练，覆盖五大久坐痛点。",
+    "title": "vibefit 微休息",
+    "description": "AI 思考等待时的循证微休息教练：10 秒预告可随时跳过，11 节默认静音的女声跟练，附禁忌提示与证据说明。",
     "detail": "docs/DETAIL.md"
   },
   "pill": {
-    "pillIdle": "工位放松",
-    "pillDone": "今日已放松"
+    "pillLabel": "vibefit"
   },
   "hub": {
-    "hubTitle": "五大久坐痛点放松",
-    "hubSubtitle": "点选任意痛点立即跟练 · 完整做完才计入今日达成",
-    "hubSubtitleDone": "今日目标已全部达成 · 仍可点击任意部位自由加练",
+    "hubTitleTemplate": "vibefit · 今日 {done}/9 次",
+    "hubSubtitle": "点选任意一节立即跟练 · 完整做完计入今日次数",
+    "hubSubtitleDone": "今日的次数已全部完成 · 仍可点击任意动作自由加练",
     "hubNote": "本地存储 · DSH_HOME/vibefit/",
     "randomStart": "随机抽一节跟练",
-    "domainDone": "✓ 今日已完成",
-    "domainTodo": "待放松",
+    "moveDone": "今日已完成",
+    "moveHelp": "禁忌与证据说明",
+    "evidenceTag": "证据",
     "close": "关闭"
   },
+  "preview": {
+    "previewText": "AI 还在思考，要不要站起来松一下？",
+    "previewNext": "接下来",
+    "previewSkip": "跳过"
+  },
   "practice": {
-    "stepLabels": ["1. 准备姿态", "2. 发力感受", "3. 避坑红线"],
     "countdownHint": "后收起提示进入纯净跟练",
     "skip": "跳过要点，直接开始 →",
     "muteHintMuted": "默认静音 · 点右上角喇叭听女声讲解",
     "muteHintUnmuted": "真人女声同步讲解中",
-    "gifLoading": "正在加载连续动作示范...",
+    "gifLoading": "正在加载动作示范...",
     "gifError": "外网动作库连接受限，请跟随语音与要点完成本节放松",
     "peekTitle": "动作要点速览",
     "peekClose": "收起",
+    "contraindicationTag": "禁忌",
     "helpHint": "查看动作要点",
     "immersing": "沉浸放松中",
+    "phaseDone": "完成",
     "muteOn": "静音",
     "muteOff": "取消静音",
     "celebrateClosing": "即将自动关闭",
