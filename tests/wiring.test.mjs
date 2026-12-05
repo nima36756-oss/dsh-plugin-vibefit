@@ -39,10 +39,10 @@ const DAY_KEY = dayKeyOf(START_MS);
 // Minimal exercise library (hydrate stores it as-is). The reducer reads the
 // v2 contract — `policy`, `tiers`, each exercise's `tier` and its v2
 // timeline (practiceStartSec / bellDoneAtSec) — and tolerates the id-keyed
-// `exercises` map. The v1 fields (painDomains, domainId, gifId and the
-// step2At/step3At/onboardingSec/practiceEndSec timeline) stay for the
-// not-yet-migrated v1 renderer and audio target this harness drives through
-// the real overlay (Task 4 migrates both).
+// `exercises` map. The overlay renders exactly the v2 fields the shipped
+// library carries (visual, introCues, phases, postureLabel,
+// contraindication); no v1 field remains, so a renderer still reading one
+// (painDomains, gifId, step2At/onboardingSec, …) fails here.
 const DATA_FIXTURE = {
   schemaVersion: '2.0.0',
   policy: {
@@ -59,23 +59,39 @@ const DATA_FIXTURE = {
     },
   },
   tiers: { light: ['waist_a'], medium: [], heavy: [] },
-  painDomains: [{ id: 'waist', name: '腰酸', sub: '腰椎减压', moves: ['waist_a'] }],
   exercises: {
     waist_a: {
       id: 'waist_a',
       tier: 'light',
-      domainId: 'waist',
+      skeleton: 'stretch_bilateral2',
+      posture: 'standing',
+      postureLabel: '推椅站立',
       zhName: '站立交扣上举侧腰拉伸',
-      gifId: 'waist_a',
+      contraindication: '腰痛加重即停',
+      visual: { type: 'gif', gif: 'assets/gifs/waist_a.gif', peakFrameHint: 0.5 },
       timeline: {
-        totalSec: 54.05,
-        step2At: 7.55,
-        step3At: 14.37,
-        onboardingSec: 19.65,
-        practiceEndSec: 50.05,
+        bellStartAtSec: 0,
+        introStartSec: 0.5,
+        readyBellAtSec: 19.15,
         practiceStartSec: 19.65,
         bellDoneAtSec: 50.05,
+        completeCueStartSec: 50.4,
+        totalSec: 54.05,
       },
+      introCues: [
+        { step: 1, startSec: 0.5, endSec: 7.1, cardSwitchAtSec: 0, text: '站稳，双手在头顶交扣。' },
+        { step: 2, startSec: 7.55, endSec: 13.9, cardSwitchAtSec: 7.55, text: '呼气，身体侧倾，感受侧腰拉长。' },
+        { step: 3, startSec: 14.37, endSec: 19.1, cardSwitchAtSec: 14.37, text: '肩膀放松，不要耸肩。' },
+      ],
+      phases: [
+        { set: 1, side: 'right', kind: 'move', startSec: 19.65, endSec: 22.65 },
+        { set: 1, side: 'right', kind: 'hold', startSec: 22.65, endSec: 34.35 },
+        { set: 1, side: 'right', kind: 'relax', startSec: 34.35, endSec: 36.35 },
+        { set: 1, side: 'right', kind: 'rest', startSec: 36.35, endSec: 37.35 },
+        { set: 2, side: 'left', kind: 'move', startSec: 37.35, endSec: 40.35 },
+        { set: 2, side: 'left', kind: 'hold', startSec: 40.35, endSec: 48.05 },
+        { set: 2, side: 'left', kind: 'relax', startSec: 48.05, endSec: 50.05 },
+      ],
     },
   },
 };
@@ -1198,7 +1214,7 @@ test('overlay-random-start-dispatches-an-unfinished-move', async () => {
   assert.equal(
     findByClass(tree, 'vibefit-gif')[0].props.src,
     'vibefit-assets/gif/waist_a.gif',
-    "the unfinished domain's only move was picked",
+    "the only move in data.tiers was picked",
   );
 });
 
@@ -1225,10 +1241,10 @@ test('overlay-random-start-is-a-no-op-when-everything-is-done', async () => {
   findByClass(tree, 'vibefit-pill')[0].props.onClick();
   tree = component();
   assert.equal(tree.props['data-view'], 'hub');
-  // The v1 hub still derives its `disabled` flag from the v1 record field the
-  // v2 envelope no longer carries (Task 4 re-reads completedByTier), so the
-  // guard that holds today is the handler: nothing eligible → the pick is
-  // null → no session starts.
+  // Four of the day's nine breaks are logged, so the hub's random pick is
+  // still enabled (it disables on the budget; Task 4 derives it from the
+  // picker); the guard that holds is the handler: nothing eligible for an
+  // automatic pick → the pick is null → no session starts.
   assert.equal(findByClass(tree, 'vibefit-random')[0].props.disabled, false);
   findByClass(tree, 'vibefit-random')[0].props.onClick();
   tree = component();

@@ -229,15 +229,21 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * currentStepIndex(ex, tSec) → 0|1|2 — the three onboarding cards.
-     * v1 timeline rule (step2At/step3At), kept because the renderer's card
-     * stack still reads it; the v2 switch points (introCues[].cardSwitchAtSec)
-     * belong to that renderer migration.
+     * introCueIndex(ex, tSec) → index into `ex.introCues` — the onboarding
+     * card on screen at absolute timeline second `tSec`: the latest cue
+     * whose `cardSwitchAtSec` ≤ tSec (exactly at `cardSwitchAtSec` the new
+     * card is already up). Before the first switch point the first card is
+     * shown; without cues → 0 (the caller renders no card).
      */
-    function currentStepIndex(ex, tSec) {
-      if (tSec < ex.timeline.step2At) return 0;
-      if (tSec < ex.timeline.step3At) return 1;
-      return 2;
+    function introCueIndex(ex, tSec) {
+      const cues = Array.isArray(ex?.introCues) ? ex.introCues : [];
+      if (cues.length === 0) return 0;
+      const t = Number(tSec) || 0;
+      let index = 0;
+      for (let i = 0; i < cues.length; i++) {
+        if (Number(cues[i]?.cardSwitchAtSec) <= t) index = i;
+      }
+      return index;
     }
 
     /** formatCountdown(ex, tSec) → 'NNs' — ceil(bellDoneAtSec − tSec), floored at 0. */
@@ -1008,15 +1014,6 @@ window.__ModuleLoader__.load({
       return { moveSec, holdSec, relaxSec, reps, repTotal, repIndex, tInRep: t - repIndex * repTotal };
     }
 
-    function phaseOf(ex, tSec) {
-      if ((ex?.practice?.mode || 'hold') === 'eye') return 'hold';
-      const { moveSec, holdSec, repTotal, tInRep } = repTiming(ex, tSec);
-      if (repTotal <= 0) return 'hold';
-      if (tInRep < moveSec) return 'move';
-      if (tInRep < moveSec + holdSec) return 'hold';
-      return 'relax';
-    }
-
     // The frame the ease in a rep should approach. Unilateral plans carry
     // peakIdx directly; bilateral plans key the first/second half off `split`.
     // (analyze returns only `split`, so the two halves are approximated
@@ -1028,8 +1025,13 @@ window.__ModuleLoader__.load({
       return repIndex % 2 === 0 ? half : split + half;
     }
 
-    /** currentFrameIndex(plan, ex, tSec) → idx (displayed frame) */
+    /** currentFrameIndex(plan, ex, tSec) → idx (displayed frame)
+     *  v2 (the library ships `phases[]`): `tSec` is an ABSOLUTE timeline
+     *  second and the frame follows the phase on screen — see
+     *  phaseFrameIndex. v1 (`ex.practice`): `tSec` is practice-relative and
+     *  the frame follows the fixed move/hold/relax rep arithmetic. */
     function currentFrameIndex(plan, ex, tSec) {
+      if (Array.isArray(ex?.phases) && ex.phases.length > 0) return phaseFrameIndex(plan, ex, tSec);
       const mode = ex?.practice?.mode || 'hold';
       if (mode === 'eye') return peakFor(plan, 0);
       const { moveSec, holdSec, relaxSec, repTotal, repIndex, tInRep } = repTiming(ex, tSec);
@@ -1044,7 +1046,243 @@ window.__ModuleLoader__.load({
       return Math.round(peak * (1 - easeInOutSine(p)));
     }
 
-    const GifFramePlanner = { computeDiffSeries, analyze, currentFrameIndex };
+    // ── v2 timeline lookups: `phases[]` is the single time source for the
+    // picture, the phase label and the set badge. Every `tSec` below is an
+    // absolute timeline second — `session.elapsedMs / 1000`, the audio
+    // clock — never practice-relative. ──
+
+    /** phaseAt(ex, tSec) → the `phases[]` element whose [startSec, endSec)
+     *  contains tSec — at an exact startSec the NEW phase wins — or null
+     *  outside the practice window (onboarding, done bell, bad input). */
+    function phaseAt(ex, tSec) {
+      const phases = Array.isArray(ex?.phases) ? ex.phases : null;
+      const t = Number(tSec);
+      if (!phases || !Number.isFinite(t)) return null;
+      for (let i = 0; i < phases.length; i++) {
+        const phase = phases[i];
+        const start = Number(phase?.startSec);
+        const end = Number(phase?.endSec);
+        if (Number.isFinite(start) && Number.isFinite(end) && t >= start && t < end) return phase;
+      }
+      return null;
+    }
+
+    // The phase vocabulary (design §3/§5). Fixed table, not locale strings;
+    // never an English word — an unknown kind labels nothing.
+    const PHASE_LABELS = {
+      move: '慢慢到位',
+      hold: '定格保持',
+      relax: '慢慢回正',
+      rest: '休息',
+      contract: '收',
+      inhale: '吸',
+      exhale: '呼',
+      raise: '抬',
+      lower: '落',
+      walk: '走动',
+      gaze_blink: '远眺眨眼',
+      rub_hands: '搓手',
+      cup_warm: '温敷',
+    };
+    // `relax` is overloaded: an isometric skeleton releases the contraction
+    // (放) where a stretch returns to neutral (慢慢回正). The skeleton tells
+    // them apart.
+    const ISOMETRIC_RELAX_LABEL = '放';
+    const isometricSkeleton = (ex) => /^isometric/.test(String(ex?.skeleton || ''));
+
+    /** phaseLabel(ex, phase) → the Chinese label of `phase.kind`
+     *  ('' without a phase or for a kind outside the vocabulary). */
+    function phaseLabel(ex, phase) {
+      const kind = phase?.kind;
+      if (kind === 'relax' && isometricSkeleton(ex)) return ISOMETRIC_RELAX_LABEL;
+      return typeof kind === 'string' && Object.prototype.hasOwnProperty.call(PHASE_LABELS, kind) ? PHASE_LABELS[kind] : '';
+    }
+
+    const SIDE_LABELS = { right: '右', left: '左' };
+    const sideLabel = (side) =>
+      typeof side === 'string' && Object.prototype.hasOwnProperty.call(SIDE_LABELS, side) ? SIDE_LABELS[side] : '';
+
+    /** setCount(ex) → how many distinct `set` values phases[] carries (0 when none). */
+    function setCount(ex) {
+      const sets = new Set();
+      for (const phase of Array.isArray(ex?.phases) ? ex.phases : []) {
+        const set = Number(phase?.set);
+        if (Number.isFinite(set) && set > 0) sets.add(set);
+      }
+      return sets.size;
+    }
+
+    /** setLabel(phase, ex) → '右 · 1/2' when both `set` and `side` are on the
+     *  phase (the exercise supplies the set count), the side alone when only
+     *  `side` is, '' otherwise. */
+    function setLabel(phase, ex) {
+      if (!phase || typeof phase !== 'object') return '';
+      const side = sideLabel(phase.side);
+      const set = Number(phase.set);
+      const total = ex ? setCount(ex) : 0;
+      if (side && Number.isFinite(set) && set > 0 && total > 1) return `${side} · ${set}/${total}`;
+      return side;
+    }
+
+    /** maxPhaseField(ex, field) → the largest finite `phases[][field]` (0 when absent). */
+    function maxPhaseField(ex, field) {
+      let max = 0;
+      for (const phase of Array.isArray(ex?.phases) ? ex.phases : []) {
+        const value = Number(phase?.[field]);
+        if (Number.isFinite(value) && value > max) max = value;
+      }
+      return max;
+    }
+
+    /** progressLabel(ex, phase) → the HUD's set/rep badge: the set label,
+     *  else '第 n / N 组' (sets without sides), else '第 n / N 次' (reps),
+     *  else '第 n / N 轮' (breath cycles), else ''. */
+    function progressLabel(ex, phase) {
+      const sets = setLabel(phase, ex);
+      if (sets) return sets;
+      const set = Number(phase?.set);
+      const setTotal = setCount(ex);
+      if (set > 0 && setTotal > 1) return `第 ${set} / ${setTotal} 组`;
+      const rep = Number(phase?.rep);
+      if (rep > 0) return `第 ${rep} / ${Math.max(1, maxPhaseField(ex, 'rep'))} 次`;
+      const cycle = Number(phase?.cycle);
+      if (cycle > 0) return `第 ${cycle} / ${Math.max(1, maxPhaseField(ex, 'cycle'))} 轮`;
+      return '';
+    }
+
+    // ── the lock plan: which decoded frame is the peak POSE ──
+
+    const MOTION_FLOOR_RATIO = 0.15; // a frame-to-frame change ≤ 15% of the largest one = holding still
+
+    /**
+     * planLock(diffs, N, peakHint) → {kind, peakIdx, split, source}
+     *   diffs = computeDiffSeries(frames) (length N−1); peakHint =
+     *   `visual.peakFrameHint` (0..1 fraction of the loop, default 0.5).
+     *   The frame `hold` freezes on — the peak pose — is read off the
+     *   evidence first and the prior second (the design leaves the
+     *   precedence to the builder; this is it):
+     *   1. fewer than two frames → frame 0 ('single');
+     *   2. no motion at all → round(hint·(N−1)) ('prior');
+     *   3. static runs — consecutive diffs at or under the motion floor —
+     *      are poses; the run whose centre lies nearest the hint is the
+     *      hold, its first frame the peak ('static');
+     *   4. motion that never stops (an out-and-back loop) turns where it is
+     *      slowest: the local minimum nearest the hint, apex = the frame
+     *      after it ('turn').
+     *   `kind`/`split` keep analyze()'s bilateral/unilateral reading for
+     *   diagnostics. The lock itself is ONE pose: both sets of a bilateral
+     *   exercise share the GIF and the single hint the library carries.
+     *   Total: never throws, the frame index is always within [0, N−1].
+     */
+    function planLock(diffs, N, peakHint) {
+      const count = Number(N);
+      const frames = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+      const base = analyze(diffs, frames);
+      const plan = { kind: base.kind, peakIdx: 0, split: base.split ?? null, source: 'single' };
+      if (frames < 2) return plan;
+      const rawHint = Number(peakHint);
+      const hint = Number.isFinite(rawHint) ? Math.min(1, Math.max(0, rawHint)) : 0.5;
+      const hintIdx = hint * (frames - 1);
+      const series = diffs && typeof diffs.length === 'number' ? diffs : [];
+      const length = series.length;
+      let max = 0;
+      for (let i = 0; i < length; i++) if (series[i] > max) max = series[i];
+      if (!(max > 0)) {
+        plan.peakIdx = Math.round(hintIdx);
+        plan.source = 'prior';
+        return plan;
+      }
+      const floor = MOTION_FLOOR_RATIO * max;
+      const runs = [];
+      let run = null;
+      for (let i = 0; i < length; i++) {
+        if (series[i] <= floor) {
+          if (!run) run = { start: i, end: i };
+          else run.end = i;
+        } else if (run) {
+          runs.push(run);
+          run = null;
+        }
+      }
+      if (run) runs.push(run);
+      if (runs.length > 0) {
+        let best = runs[0];
+        let bestDistance = Infinity;
+        for (const candidate of runs) {
+          const distance = Math.abs((candidate.start + candidate.end) / 2 - hintIdx);
+          if (distance < bestDistance) {
+            bestDistance = distance;
+            best = candidate;
+          }
+        }
+        plan.peakIdx = Math.min(frames - 1, best.start);
+        plan.source = 'static';
+        return plan;
+      }
+      let turn = -1;
+      let turnDistance = Infinity;
+      for (let i = 0; i < length; i++) {
+        const left = i > 0 ? series[i - 1] : Infinity;
+        const right = i < length - 1 ? series[i + 1] : Infinity;
+        if (series[i] > left || series[i] > right) continue;
+        const distance = Math.abs(i - hintIdx);
+        if (distance < turnDistance) {
+          turnDistance = distance;
+          turn = i;
+        }
+      }
+      plan.peakIdx = turn >= 0 ? Math.min(frames - 1, turn + 1) : Math.round(hintIdx);
+      plan.source = 'turn';
+      return plan;
+    }
+
+    // How a phase kind moves the frame between the opening pose (0) and the
+    // peak pose. Kinds without an entry (and unknown ones) hold the peak.
+    const PHASE_FRAME_MOTION = {
+      move: 'in-cubic', // easeOut: fast out of the start, settling onto the peak
+      hold: 'peak',
+      relax: 'out-sine',
+      rest: 'zero',
+      contract: 'peak',
+      raise: 'in-sine',
+      lower: 'out-sine',
+      inhale: 'in-sine',
+      exhale: 'out-sine',
+    };
+
+    /** phaseProgress(phase, tSec) → 0..1 inside the phase (clamped). */
+    function phaseProgress(phase, tSec) {
+      const start = Number(phase?.startSec);
+      const end = Number(phase?.endSec);
+      if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 1;
+      return Math.min(1, Math.max(0, (tSec - start) / (end - start)));
+    }
+
+    /** phaseFrameIndex(plan, ex, tSec) → the frame for the phase at tSec:
+     *  move eases out to the peak, hold locks it, relax eases back to the
+     *  opening frame, rest keeps it, raise/lower run the rhythm. Outside
+     *  every phase the figure waits at the opening frame. */
+    function phaseFrameIndex(plan, ex, tSec) {
+      const peak = Math.max(0, Math.floor(Number(plan?.peakIdx) || 0));
+      const phase = phaseAt(ex, tSec);
+      if (!phase) return 0;
+      const p = phaseProgress(phase, tSec);
+      const motion = Object.prototype.hasOwnProperty.call(PHASE_FRAME_MOTION, phase.kind) ? PHASE_FRAME_MOTION[phase.kind] : 'peak';
+      switch (motion) {
+        case 'zero':
+          return 0;
+        case 'in-cubic':
+          return Math.round(easeOutCubic(p) * peak);
+        case 'in-sine':
+          return Math.round(easeInOutSine(p) * peak);
+        case 'out-sine':
+          return Math.round(peak * (1 - easeInOutSine(p)));
+        default:
+          return peak;
+      }
+    }
+
+    const GifFramePlanner = { computeDiffSeries, analyze, currentFrameIndex, planLock };
 
     // ═════════════════════════════════════════════════════════════════════
     // Overlay stylesheet (Task 8 fix)
@@ -1190,37 +1428,16 @@ window.__ModuleLoader__.load({
 }
 .vibefit-hub-subtitle { margin-top: 2px; font-size: 11px; color: #94A3B8; line-height: 1.333; }
 
-/* ── hub domain list + cards (L212, L1935–1955) ── */
-.vibefit-domain-list { padding: 14px; max-height: 380px; overflow-y: auto; }
-.vibefit-domain-list > * + * { margin-top: 8px; }
-.vibefit-domain-list::-webkit-scrollbar { width: 5px; height: 5px; }
-.vibefit-domain-list::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 9999px; }
-.vibefit-domain {
-  padding: 12px;
-  border-radius: 16px;
-  border: 1px solid rgba(226, 232, 240, 0.8);
-  background: #FFFFFF;
-}
-.vibefit-domain[data-done="true"] { border-color: rgba(153, 246, 228, 0.8); background: rgba(240, 253, 250, 0.3); }
-.vibefit-domain-head { display: flex; align-items: center; justify-content: space-between; }
-.vibefit-domain-name-group { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.vibefit-domain-name { font-size: 13px; font-weight: 600; color: #0F172A; white-space: nowrap; }
-.vibefit-domain-sub { font-size: 11px; color: #94A3B8; white-space: nowrap; }
-.vibefit-domain-status {
-  flex: none;
-  padding: 2px 8px;
-  border-radius: 9999px;
-  background: #F1F5F9;
-  color: #64748B;
-  font-size: 10px;
-  font-weight: 500;
-  white-space: nowrap;
-}
-.vibefit-domain-status[data-done="true"] { background: #CCFBF1; color: #115E59; }
-.vibefit-move-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+/* ── hub move list (v2 transitional: one flat grid in data.tiers order,
+   no tier words; Task 4 re-lays the hub out) ── */
+.vibefit-hub-list { padding: 14px; max-height: 380px; overflow-y: auto; }
+.vibefit-hub-list::-webkit-scrollbar { width: 5px; height: 5px; }
+.vibefit-hub-list::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.3); border-radius: 9999px; }
+.vibefit-move-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .vibefit-move {
+  position: relative;
   min-width: 0;
-  padding: 6px 10px;
+  padding: 7px 28px 7px 10px;
   border-radius: 12px;
   background: #F8FAFC;
   border: 1px solid rgba(226, 232, 240, 0.6);
@@ -1228,6 +1445,7 @@ window.__ModuleLoader__.load({
   transition: background-color 0.15s ease;
 }
 .vibefit-move:hover { background: #F1F5F9; }
+.vibefit-move[data-done="true"] { border-color: rgba(153, 246, 228, 0.8); background: rgba(240, 253, 250, 0.3); }
 .vibefit-move-name {
   display: block;
   overflow: hidden;
@@ -1238,6 +1456,14 @@ window.__ModuleLoader__.load({
   color: #1E293B;
 }
 .vibefit-move-posture { display: block; margin-top: 2px; font-size: 10px; color: #94A3B8; }
+.vibefit-move-done {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #0D9488;
+}
 
 /* ── hub foot (L216–225) ── */
 .vibefit-hub-foot {
@@ -1277,16 +1503,6 @@ window.__ModuleLoader__.load({
   background: #FFFFFF;
 }
 .vibefit-card-head-text { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.vibefit-domain-tag {
-  flex: none;
-  padding: 2px 8px;
-  border-radius: 9999px;
-  background: #F1F5F9;
-  color: #475569;
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-}
 .vibefit-exercise-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1321,9 +1537,12 @@ window.__ModuleLoader__.load({
 .vibefit-media[data-phase="practice"] { height: 256px; }
 .vibefit-audio { display: none; }
 .vibefit-media-loading {
+  position: absolute;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 8px;
   padding: 0 24px;
   text-align: center;
@@ -1350,8 +1569,37 @@ window.__ModuleLoader__.load({
 }
 .vibefit-gif[data-pending="true"] { display: none; } /* mounted (so it loads) but unseen until onLoad */
 
-/* ── eye relief stage (L313–324) ── */
-.vibefit-eye-stage {
+/* ── v2 visual shell: one wrapper per media area, the mode says what is
+   inside (canvas | img | svg | ring) and the state where it is ── */
+.vibefit-visual {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.vibefit-canvas {
+  display: block;
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  object-fit: contain;
+}
+.vibefit-canvas[data-pending="true"] { position: absolute; visibility: hidden; } /* mounted (refs, the frame loop) but unseen until the frames are in */
+/* The <svg> lives in a shadow root on the stage (its own <style> must never
+   reach the host document), so it is sized by its own width/height
+   attributes; the stage only centers it. */
+.vibefit-svg-stage {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── ring stage (v2): breathing ring / eye halo / palm halo / placeholder ── */
+.vibefit-ring-stage {
   width: 100%;
   height: 100%;
   display: flex;
@@ -1363,9 +1611,24 @@ window.__ModuleLoader__.load({
   background: linear-gradient(to bottom, #FFFFFF, rgba(240, 253, 250, 0.4));
 }
 .vibefit-halo-wrap { position: relative; width: 112px; height: 112px; display: flex; align-items: center; justify-content: center; }
-.vibefit-halo { position: absolute; border-radius: 9999px; animation: vibefit-breathe 6s ease-in-out infinite; /* eye-halo-anim */ }
+.vibefit-halo { position: absolute; border-radius: 9999px; transform-origin: center; animation: vibefit-breathe 6s ease-in-out infinite; }
 .vibefit-halo-a { inset: 0; background: rgba(45, 212, 191, 0.15); }
 .vibefit-halo-b { inset: 12px; background: rgba(20, 184, 166, 0.15); animation-delay: -1.5s; }
+/* a clock-driven ring: the frame loop owns the transform, so the decorative
+   animation must not fight it (animations win over inline transforms) */
+.vibefit-halo-wrap[data-drive="timeline"] .vibefit-halo { animation: none; }
+.vibefit-halo-wrap[data-drive="timeline"] .vibefit-halo-a,
+.vibefit-halo-wrap[data-drive="timeline"] .vibefit-halo-b { transform: scale(0.55); } /* = rest (amount 0) until the loop speaks */
+.vibefit-ring-core {
+  position: relative;
+  width: 64px;
+  height: 64px;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 50% 35%, #99F6E4 0%, #2DD4BF 45%, #0D9488 100%);
+  box-shadow: 0 6px 18px -6px rgba(13, 148, 136, 0.45);
+  transform: scale(0.6);
+}
+.vibefit-halo-wrap[data-drive="idle"] .vibefit-ring-core { animation: vibefit-breathe 6s ease-in-out infinite; }
 .vibefit-eye-icon {
   position: relative;
   width: 56px;
@@ -1379,10 +1642,37 @@ window.__ModuleLoader__.load({
   justify-content: center;
 }
 .vibefit-eye-icon .vibefit-icon { width: 24px; height: 24px; } /* w-6 h-6 */
+.vibefit-palm-icon {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 9999px;
+  background: rgba(13, 148, 136, 0.1);
+  border: 1px solid rgba(13, 148, 136, 0.3);
+  color: #0F766E;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.vibefit-palm-icon .vibefit-icon { width: 28px; height: 28px; }
+/* palm halo: the hands pulse fast while rubbing, slowly while cupping (CSS-driven) */
+.vibefit-halo-wrap[data-pulse="fast"] .vibefit-palm-icon { animation: vibefit-pulse-fast 0.8s ease-in-out infinite; }
+.vibefit-halo-wrap[data-pulse="slow"] .vibefit-palm-icon { animation: vibefit-pulse-slow 3.2s ease-in-out infinite; }
+.vibefit-halo-wrap[data-pulse="fast"] .vibefit-halo { animation-duration: 1.6s; }
+.vibefit-halo-wrap[data-pulse="slow"] .vibefit-halo { animation-duration: 5s; }
 .vibefit-breathing-text { margin-top: 10px; font-size: 13px; font-weight: 500; color: #334155; line-height: 1.5; text-align: center; }
+.vibefit-ring-stage .vibefit-media-hint { margin-top: 4px; }
 @keyframes vibefit-breathe {
   0%, 100% { transform: scale(0.88); opacity: 0.55; }
   50% { transform: scale(1.14); opacity: 0.95; }
+}
+@keyframes vibefit-pulse-fast {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.12); }
+}
+@keyframes vibefit-pulse-slow {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
 }
 
 /* ── quick-peek popover (L327–333) ── */
@@ -1410,6 +1700,8 @@ window.__ModuleLoader__.load({
 .vibefit-peek-step { display: flex; align-items: baseline; gap: 6px; line-height: 1.625; }
 .vibefit-peek-tag { flex: none; font-size: 11px; font-weight: 500; color: #0D9488; white-space: nowrap; }
 .vibefit-peek-item { font-size: 11px; font-weight: 600; color: #1E293B; }
+.vibefit-peek-contra { display: flex; align-items: flex-start; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid #F1F5F9; font-size: 11px; line-height: 1.5; color: #B45309; }
+.vibefit-peek-contra-tag { flex: none; padding: 0 6px; border-radius: 9999px; background: #FEF3C7; font-size: 10px; font-weight: 600; line-height: 16px; }
 
 /* ── completion overlay (L336–342) ── */
 .vibefit-celebrating {
@@ -1441,10 +1733,10 @@ window.__ModuleLoader__.load({
 .vibefit-celebrate-text { font-size: 15px; font-weight: 600; color: #0F172A; line-height: 1.333; }
 .vibefit-celebrate-sub { margin-top: 4px; font-size: 12px; color: #64748B; line-height: 1.333; }
 
-/* ── onboarding panel (L348–392) ── */
+/* ── onboarding panel (L348–392): one step bar per introCues[] card ── */
 .vibefit-onboarding { padding: 8px 20px 16px; background: #FFFFFF; }
 .vibefit-onboarding > * + * { margin-top: 12px; } /* space-y-3 */
-.vibefit-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.vibefit-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
 .vibefit-step-bar { height: 4px; border-radius: 9999px; background: #F1F5F9; overflow: hidden; }
 .vibefit-step-fill { height: 100%; background: #0D9488; transition: width 0.1s ease; }
 .vibefit-step-label { margin-top: 4px; font-size: 10px; font-weight: 500; color: #94A3B8; }
@@ -1459,12 +1751,13 @@ window.__ModuleLoader__.load({
   background: #F8FAFC;
   border: 1px solid #F1F5F9;
 }
-.vibefit-step-card > * + * { margin-top: 4px; } /* space-y-1 */
+.vibefit-step-card > * + * { margin-top: 6px; } /* space-y-1.5 */
 .vibefit-step-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .vibefit-step-tag { font-size: 11px; font-weight: 600; color: #0F766E; white-space: nowrap; }
 .vibefit-step-mute-hint { font-size: 10px; color: #94A3B8; text-align: right; }
-.vibefit-step-title { font-size: 14px; font-weight: 600; color: #0F172A; line-height: 1.375; } /* leading-snug */
-.vibefit-step-detail { font-size: 12px; color: #475569; line-height: 1.625; } /* leading-relaxed */
+.vibefit-step-text { font-size: 14px; font-weight: 600; color: #0F172A; line-height: 1.5; } /* one sentence per card */
+.vibefit-contraindication { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; line-height: 1.5; color: #B45309; }
+.vibefit-contraindication-tag { flex: none; padding: 0 6px; border-radius: 9999px; background: #FEF3C7; font-size: 10px; font-weight: 600; line-height: 16px; }
 .vibefit-onboarding-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; font-size: 12px; }
 .vibefit-skip-hint { font-size: 11px; color: #94A3B8; font-variant-numeric: tabular-nums; }
 .vibefit-skip {
@@ -1506,7 +1799,11 @@ window.__ModuleLoader__.load({
   color: #FFFFFF;
 }
 .vibefit-phase-label[data-kind="move"] { background: #F0FDFA; color: #115E59; border-color: #99F6E4; }
-.vibefit-phase-label[data-kind="relax"] { background: #F1F5F9; color: #334155; }
+.vibefit-phase-label[data-kind="relax"],
+.vibefit-phase-label[data-kind="rest"],
+.vibefit-phase-label[data-kind="exhale"],
+.vibefit-phase-label[data-kind="lower"] { background: #F1F5F9; color: #334155; }
+.vibefit-phase-label[data-kind="done"] { background: #F1F5F9; color: #475569; }
 .vibefit-rep-badge {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
   font-size: 12px;
@@ -1536,7 +1833,9 @@ window.__ModuleLoader__.load({
 
 @media (prefers-reduced-motion: reduce) {
   .vibefit-halo,
-  .vibefit-spinner { animation: none; }
+  .vibefit-spinner,
+  .vibefit-ring-core,
+  .vibefit-palm-icon { animation: none; }
   .vibefit-media,
   .vibefit-step-fill,
   .vibefit-progress-fill,
@@ -1583,20 +1882,34 @@ window.__ModuleLoader__.load({
     }
 
     // ═════════════════════════════════════════════════════════════════════
-    // Overlay renderer (Task 8)
+    // Overlay renderer (Task 8; v2 migration: Task 3)
     //
     // renderVibeFit(h, ui, data, str, handlers, view) → vdom is pure: `h` is
     // React.createElement, `ui` the store snapshot, `data` the exercise
-    // library, `str` merged over the Chinese defaults below (Task 9 layers
-    // ctx.locale over these keys), `handlers` the callbacks and `view` the
-    // component-local UI state ({peekOpen, gifStatus}). The element tree
-    // mirrors reference-prototype/vibefit_v1_reference.html one-to-one —
-    // pill L178–190, hub L191–226 + domain cards L1921–1958, card head
-    // L229–252, media L284–337, onboarding L345–393, HUD L397–440 — and every
-    // Tailwind atomic class of the prototype is translated in STYLE_TEXT.
-    // Phase labels are a fixed mode table, not locale strings. Deliberately
-    // omitted from the prototype: the drag handles (no drag in the v1
-    // reducer) and the pause/resume button (no pause event either).
+    // library (v2: `exercises[]`, `tiers`, `policy`), `str` merged over the
+    // Chinese defaults below (Task 9 layers ctx.locale over these keys),
+    // `handlers` the callbacks and `view` the component-local UI state
+    // ({peekOpen, gifStatus}).
+    //
+    // v2 — one timeline for text, picture and sound. Every second below is
+    // `session.elapsedMs / 1000`, the audio clock: an ABSOLUTE timeline
+    // second looked up in the library, never practice-relative.
+    //   - onboarding = tSec < timeline.practiceStartSec; the intro card on
+    //     screen is the latest introCue whose cardSwitchAtSec ≤ tSec;
+    //   - the phase label, the set/rep badge and the picture read the
+    //     phases[] element under tSec (phaseAt); the practice is over at
+    //     timeline.bellDoneAtSec ("完成");
+    //   - "today n/N" counts the completion log (Σ completedByTier[tier]
+    //     .length) against the policy's dailyTargetTotal (Σ dailyMax);
+    //   - the media area branches on visual.type: gif → the WebCodecs frame
+    //     locker on a <canvas> (<img> without ImageDecoder), svg_2frame →
+    //     an inline <svg> driven by data-phase, breath_ring / eye_halo /
+    //     palm_halo → rings driven by the phase. Every failure ends in the
+    //     ring placeholder and the countdown keeps running.
+    // The visual components are function components (they own effects:
+    // fetch → decode, SVG adoption, the rAF frame loop); the card head,
+    // onboarding panel and HUD stay plain vdom mirroring the v1 prototype.
+    // The hub is a transitional flat list (Task 4 re-lays it out).
     // ═════════════════════════════════════════════════════════════════════
 
     const DEFAULT_STRINGS = {
@@ -1607,51 +1920,34 @@ window.__ModuleLoader__.load({
       hubSubtitleDone: '今日目标已全部达成 · 仍可点击任意部位自由加练',
       hubNote: '本地存储 · DSH_HOME/vibefit/',
       randomStart: '随机抽一节跟练',
-      domainDone: '✓ 今日已完成',
-      domainTodo: '待放松',
+      moveDone: '今日已完成', // the ✓ on a move done today (title)
       close: '关闭',
-      stepLabels: ['1. 准备姿态', '2. 发力感受', '3. 避坑红线'],
       countdownHint: '后收起提示进入纯净跟练',
       skip: '跳过要点，直接开始 →',
       muteHintMuted: '默认静音 · 点右上角喇叭听女声讲解',
       muteHintUnmuted: '真人女声同步讲解中',
-      gifLoading: '正在加载连续动作示范...',
+      gifLoading: '正在加载动作示范...',
       gifError: '外网动作库连接受限，请跟随语音与要点完成本节放松',
       peekTitle: '动作要点速览',
       peekClose: '收起',
+      contraindicationTag: '禁忌',
       helpHint: '查看动作要点',
       immersing: '沉浸放松中',
+      phaseDone: '完成',
       muteOn: '静音',
       muteOff: '取消静音',
       celebrateClosing: '即将自动关闭',
       celebrateAllDone: '当天后续不再自动弹窗',
     };
 
-    const PHASE_LABELS = {
-      hold: ['慢慢到位', '定格保持', '慢慢回正', '换边到位'], // [3] = move phase of a unilateral rep 2 (prototype L1470)
-      rhythmic: ['上抬', '慢落'],
-      eye: ['远眺闭眼'],
-    };
-
     const AUDIO_BASE = 'vibefit-assets/audio';
     const GIF_BASE = 'vibefit-assets/gif';
-
-    function practicePhaseLabel(ex, tSec) {
-      const mode = ex?.practice?.mode || 'hold';
-      if (mode === 'eye') return PHASE_LABELS.eye[0];
-      const ph = phaseOf(ex, tSec);
-      if (mode === 'rhythmic') return ph === 'move' ? PHASE_LABELS.rhythmic[0] : PHASE_LABELS.rhythmic[1];
-      if (ph === 'move') {
-        const switchingSide = repTiming(ex, tSec).repIndex > 0 && !!ex?.practice?.unilateral;
-        return PHASE_LABELS.hold[switchingSide ? 3 : 0];
-      }
-      return PHASE_LABELS.hold[ph === 'hold' ? 1 : 2];
-    }
+    const SVG_BASE = 'vibefit-assets/visual';
 
     // Inline lucide glyphs (24×24, stroke = currentColor). The prototype
-    // loads lucide from a CDN; the overlay cannot, so the six icons it uses
-    // are inlined as vdom. Children are spread as arguments, never arrays,
-    // so React raises no key warnings.
+    // loads lucide from a CDN; the overlay cannot, so the icons it uses are
+    // inlined as vdom. Children are spread as arguments, never arrays, so
+    // React raises no key warnings.
     function icon(h, name, className) {
       const path = (d) => h('path', { d });
       const shapes = {
@@ -1668,6 +1964,12 @@ window.__ModuleLoader__.load({
         x: [path('M18 6 6 18'), path('m6 6 12 12')],
         eye: [path('M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z'), h('circle', { cx: '12', cy: '12', r: '3' })],
         check: [path('M20 6 9 17l-5-5')],
+        hand: [
+          path('M18 11V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v0'),
+          path('M14 10V4a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v2'),
+          path('M10 10.5V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v8'),
+          path('M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15'),
+        ],
         shuffle: [
           path('M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22'),
           path('m18 2 4 4-4 4'),
@@ -1689,6 +1991,60 @@ window.__ModuleLoader__.load({
           'aria-hidden': 'true',
         },
         ...(shapes[name] || []),
+      );
+    }
+
+    // ── v2 renderer lookups (pure) ──
+
+    /** loggedCount(record) → entries in the day's completion log. Every
+     *  entry counts, light re-dos included (R18); the pill, the hub head and
+     *  the completion card all show this one number. */
+    function loggedCount(record) {
+      const log = record?.completedByTier;
+      if (!log || typeof log !== 'object') return 0;
+      let count = 0;
+      for (const tier of TIER_ORDER) {
+        const list = log[tier];
+        if (Array.isArray(list)) count += list.length;
+      }
+      return count;
+    }
+
+    const isLogged = (record, id) =>
+      TIER_ORDER.some((tier) => {
+        const list = record?.completedByTier?.[tier];
+        return Array.isArray(list) && list.includes(id);
+      });
+
+    /** dayBudget(data) → the "今日 n/N" denominator: the policy's
+     *  dailyTargetTotal when it carries one, else Σ quotas.dailyMax (the
+     *  module defaults stand in for a missing quota, as in pickUnfinished). */
+    function dayBudget(data) {
+      const quotas = data?.policy?.quotas;
+      const table = quotas && typeof quotas === 'object' ? quotas : {};
+      const target = Number(table.dailyTargetTotal);
+      if (Number.isFinite(target) && target > 0) return Math.floor(target);
+      let total = 0;
+      for (const tier of TIER_ORDER) {
+        const max = Number(table[tier]?.dailyMax);
+        total += Number.isFinite(max) && max >= 0 ? Math.floor(max) : DEFAULT_QUOTAS[tier].dailyMax;
+      }
+      return total;
+    }
+
+    const basename = (path) => String(path ?? '').split('/').pop();
+    const gifSource = (ex) => `${GIF_BASE}/${basename(ex?.visual?.gif)}`; // route key = visual.gif basename (R15)
+    const svgSource = (ex) => `${SVG_BASE}/${basename(ex?.visual?.svg)}`;
+    const visualType = (ex) => (typeof ex?.visual?.type === 'string' ? ex.visual.type : 'none');
+
+    /** The WebCodecs path needs the decoder, the bitmap factory and a
+     *  document (the frame thumbnails are read off a scratch canvas). */
+    function canDecodeGif() {
+      return (
+        typeof ImageDecoder === 'function' &&
+        typeof createImageBitmap === 'function' &&
+        typeof document !== 'undefined' &&
+        typeof document.createElement === 'function'
       );
     }
 
@@ -1734,12 +2090,20 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // ── hub (prototype L193–226 + domain cards L1921–1958) ──
+    // ── hub (transitional v2 list; Task 4 re-lays it out) ──
+    // The moves go down in `data.tiers` order and nothing names a tier: a
+    // move shows its zhName + postureLabel, a ✓ once it is in today's log.
+
+    function tierOrder(data) {
+      const tiers = data?.tiers && typeof data.tiers === 'object' ? data.tiers : {};
+      const keys = Object.keys(tiers);
+      const ordered = TIER_ORDER.filter((tier) => keys.includes(tier));
+      for (const key of keys) if (!ordered.includes(key)) ordered.push(key);
+      return { tiers, ordered };
+    }
 
     function hubDom(h, record, data, doneCount, total, s, handlers) {
-      const completed = Array.isArray(record.completedDomains) ? record.completedDomains : [];
-      const domains = Array.isArray(data?.painDomains) ? data.painDomains : [];
-      const exercises = (data && data.exercises) || {};
+      const { tiers, ordered } = tierOrder(data);
       const allDone = total > 0 && doneCount >= total;
 
       const head = h(
@@ -1759,52 +2123,32 @@ window.__ModuleLoader__.load({
         h('div', { className: 'vibefit-hub-actions' }, muteButton(h, !!record.isMuted, s, handlers), closeButton(h, s, handlers)),
       );
 
-      const list = h(
-        'div',
-        { className: 'vibefit-domain-list', key: 'domain-list' },
-        ...domains.map((domain) => {
-          const isDone = completed.includes(domain.id);
-          return h(
-            'div',
-            { className: 'vibefit-domain', 'data-domain': domain.id, 'data-done': isDone ? 'true' : 'false', key: domain.id },
+      const moves = [];
+      for (const tier of ordered) {
+        const ids = Array.isArray(tiers[tier]) ? tiers[tier] : [];
+        for (const id of ids) {
+          const ex = findExercise(data, id);
+          if (!ex) continue;
+          const done = isLogged(record, id);
+          moves.push(
             h(
-              'div',
-              { className: 'vibefit-domain-head' },
-              h(
-                'div',
-                { className: 'vibefit-domain-name-group' },
-                h('span', { className: 'vibefit-domain-name' }, domain.name),
-                domain.sub ? h('span', { className: 'vibefit-domain-sub' }, domain.sub) : null,
-              ),
-              h(
-                'span',
-                { className: 'vibefit-domain-status', 'data-done': isDone ? 'true' : 'false' },
-                isDone ? s.domainDone : s.domainTodo,
-              ),
-            ),
-            h(
-              'div',
-              { className: 'vibefit-move-grid' },
-              ...domain.moves.map((moveId) => {
-                const ex = exercises[moveId];
-                if (!ex) return null;
-                return h(
-                  'button',
-                  {
-                    className: 'vibefit-move',
-                    type: 'button',
-                    'data-vibefit-move': moveId,
-                    key: moveId,
-                    onClick: () => handlers.onStart?.(moveId),
-                  },
-                  h('span', { className: 'vibefit-move-name' }, ex.zhName),
-                  ex.postureTag ? h('span', { className: 'vibefit-move-posture' }, ex.postureTag) : null,
-                );
-              }),
+              'button',
+              {
+                className: 'vibefit-move',
+                type: 'button',
+                'data-vibefit-move': id,
+                'data-done': done ? 'true' : 'false',
+                key: id,
+                onClick: () => handlers.onStart?.(id),
+              },
+              h('span', { className: 'vibefit-move-name' }, ex.zhName),
+              ex.postureLabel ? h('span', { className: 'vibefit-move-posture' }, ex.postureLabel) : null,
+              done ? h('span', { className: 'vibefit-move-done', title: s.moveDone }, '✓') : null,
             ),
           );
-        }),
-      );
+        }
+      }
+      const list = h('div', { className: 'vibefit-hub-list', key: 'hub-list' }, h('div', { className: 'vibefit-move-grid' }, ...moves));
 
       const foot = h(
         'div',
@@ -1823,9 +2167,9 @@ window.__ModuleLoader__.load({
 
     // ── practice card: head / media / onboarding / HUD / completion ──
 
-    // Card head (prototype L232–262): domain pill + exercise title + posture
-    // badge, speaker + close on the right. Shared by onboarding, HUD and
-    // the completion overlay.
+    // Card head (prototype L232–262): exercise title + posture badge,
+    // speaker + close on the right. Shared by onboarding, HUD and the
+    // completion overlay. v2 has no pain domain, so no domain pill.
     function cardHeadDom(h, ex, record, s, handlers) {
       return h(
         'div',
@@ -1833,89 +2177,640 @@ window.__ModuleLoader__.load({
         h(
           'div',
           { className: 'vibefit-card-head-text' },
-          h('span', { className: 'vibefit-domain-tag' }, ex.domainName || ''),
           h('h3', { className: 'vibefit-exercise-title', title: ex.zhName }, ex.zhName),
-          ex.postureTag ? h('span', { className: 'vibefit-posture-badge' }, ex.postureTag) : null,
+          ex.postureLabel ? h('span', { className: 'vibefit-posture-badge' }, ex.postureLabel) : null,
         ),
         h('div', { className: 'vibefit-card-actions' }, muteButton(h, !!record.isMuted, s, handlers), closeButton(h, s, handlers)),
       );
     }
 
-    // Eye relief stage (prototype L313–324): gradient floor, two
-    // phase-shifted breathing halos, the eye disc and a prompt line. Also
-    // the degradation fallback when a GIF cannot load (design §7).
-    function eyeStageDom(h, text) {
+    // ── media area: the v2 visual components ──
+    //
+    // Each visual is a function component owning its effects. Their ref
+    // callbacks are created once per instance (a useState initializer): React
+    // attaches a stable callback to its element once, so the element never
+    // churns between 250ms re-renders. `handlers.onReadClock` (the overlay
+    // passes the <audio> position while it is the trusted master clock) is
+    // read on every animation frame, never captured in an effect's deps.
+
+    /** The timeline second a frame loop should draw: the live audio clock
+     *  when the overlay offers one, else the render-time prop. */
+    function liveClockSec(handlers, tSec) {
+      const read = typeof handlers?.onReadClock === 'function' ? handlers.onReadClock() : undefined;
+      return Number.isFinite(read) && read >= 0 ? read / 1000 : tSec;
+    }
+
+    function loadingDom(h, s) {
       return h(
         'div',
-        { className: 'vibefit-eye-stage' },
-        h(
-          'div',
-          { className: 'vibefit-halo-wrap' },
-          h('div', { className: 'vibefit-halo vibefit-halo-a' }),
-          h('div', { className: 'vibefit-halo vibefit-halo-b' }),
-          h('span', { className: 'vibefit-eye-icon' }, icon(h, 'eye', 'vibefit-icon')),
-        ),
-        h('div', { className: 'vibefit-breathing-text' }, text),
+        { className: 'vibefit-media-loading', key: 'loading' },
+        h('span', { className: 'vibefit-spinner' }),
+        h('span', { className: 'vibefit-media-hint' }, s.gifLoading),
       );
     }
 
-    // Media stage (prototype L286–343): 160px in onboarding → 256px in
-    // practice. GIF poses show a loading state until the <img> reports
-    // onLoad — the <img> is always mounted (hidden while pending) so the
+    // The wrapper every visual renders: data-visual = the library's
+    // visual.type, data-mode = what is inside (canvas | img | svg | ring),
+    // data-visual-state = loading | ready | error.
+    function visualShell(h, ex, mode, state, s, ...children) {
+      return h(
+        'div',
+        { className: 'vibefit-visual', 'data-visual': visualType(ex), 'data-mode': mode, 'data-visual-state': state },
+        ...(state === 'loading' ? [loadingDom(h, s)] : []),
+        ...children,
+      );
+    }
+
+    // ── GIF: the <img> path (no WebCodecs) ──
+    // Plain vdom: the <img> is always mounted (hidden while pending) so the
     // browser starts the fetch and can report; onError falls back to the
-    // eye stage. Eye poses always show the eye stage.
-    function mediaDom(h, ex, s, handlers, view, phase, extras) {
-      const gifStatus = view?.gifStatus || 'loading';
-      const isEye = !ex.gifId;
-      const stage = h('audio', { className: 'vibefit-audio', preload: 'auto', ref: handlers.onAttachAudio });
-      if (isEye) {
-        return h(
-          'div',
-          { className: 'vibefit-media', key: 'media', 'data-phase': phase, 'data-visual': 'eye' },
-          stage,
-          eyeStageDom(h, ex.eyePrompt || ex.zhName),
-          ...(extras || []),
+    // ring. The load status is the overlay's (view.gifStatus, keyed to the
+    // session), so a new session starts over.
+    function gifImgDom(h, ex, tSec, phase, s, handlers, view) {
+      const status = view?.gifStatus === 'ready' || view?.gifStatus === 'error' ? view.gifStatus : 'loading';
+      if (status === 'error') return h(RingVisual, { ex, tSec, phase, s, handlers, kind: 'fallback', state: 'error' });
+      const ready = status === 'ready';
+      return visualShell(
+        h,
+        ex,
+        'img',
+        status,
+        s,
+        h('img', {
+          className: 'vibefit-gif',
+          key: 'gif',
+          src: gifSource(ex),
+          alt: ex.zhName,
+          'data-pending': ready ? 'false' : 'true',
+          onLoad: () => handlers.onGifLoad?.(ex.id),
+          onError: () => handlers.onGifError?.(ex.id),
+        }),
+      );
+    }
+
+    // ── GIF: the WebCodecs frame locker ──
+    //
+    // fetch the same-origin GIF → ImageDecoder decodes every frame → each
+    // becomes an ImageBitmap (the VideoFrame is closed at once) → the 32×32
+    // diff series + planLock pick the peak pose (visual.peakFrameHint as the
+    // prior) → a requestAnimationFrame loop draws the frame the phase under
+    // the clock selects (currentFrameIndex: move eases to the peak, hold
+    // locks it, relax returns, rest waits). Degradation chain: a fetch
+    // failure → the ring (an <img> would hit the same route); a decode
+    // failure → the <img> (the browser's own GIF decoder may still cope),
+    // whose error → the ring. A decode that stops past its first frame keeps
+    // the frames it has (a shorter loop still locks).
+
+    const MAX_GIF_FRAMES = 600;
+    const GIF_MAX_SIDE = 640; // bitmaps are capped on their long side; a 256px stage never needs more
+
+    const frameCountOf = (decoder) => {
+      const count = Number(decoder?.tracks?.selectedTrack?.frameCount);
+      return Number.isFinite(count) && count > 0 ? Math.floor(count) : null;
+    };
+
+    const releaseBitmaps = (bitmaps) => {
+      for (const bitmap of bitmaps.splice(0)) {
+        if (bitmap && typeof bitmap.close === 'function') bitmap.close();
+      }
+    };
+
+    // 32×32 nearest-neighbour luma thumbnail of a decoded frame, read off a
+    // scratch canvas (the display canvas is never read back).
+    function bitmapThumbnail(bitmap, scratch, context) {
+      scratch.width = bitmap.width;
+      scratch.height = bitmap.height;
+      context.drawImage(bitmap, 0, 0, bitmap.width, bitmap.height);
+      return thumbnailLuma(context.getImageData(0, 0, bitmap.width, bitmap.height).data, bitmap.width, bitmap.height);
+    }
+
+    function bitmapResizeOptions(image) {
+      const width = Number(image?.displayWidth) || 0;
+      const height = Number(image?.displayHeight) || 0;
+      const longest = Math.max(width, height);
+      if (!(longest > GIF_MAX_SIDE)) return undefined;
+      const ratio = GIF_MAX_SIDE / longest;
+      return { resizeWidth: Math.round(width * ratio), resizeHeight: Math.round(height * ratio), resizeQuality: 'medium' };
+    }
+
+    /** decodeGif(url, owned, isCancelled, peakHint) → Promise<{frames, plan,
+     *  width, height}>; every bitmap lands in `owned` as soon as it exists,
+     *  so the caller's cleanup can release a run that is still in flight.
+     *  Rejects with `vibefitStage: 'fetch' | 'decode'` on failure. */
+    async function decodeGif(url, owned, isCancelled, peakHint) {
+      const stageError = (stage, cause) => Object.assign(new Error(cause?.message ? cause.message : String(cause)), { vibefitStage: stage });
+      let data;
+      try {
+        if (typeof fetch !== 'function') throw new TypeError('fetch is unavailable');
+        const response = await fetch(url);
+        if (!response || !response.ok) throw new Error(`vibefit: GET ${url} → HTTP ${response?.status ?? '?'}`);
+        data = await response.arrayBuffer();
+      } catch (error) {
+        throw stageError('fetch', error);
+      }
+      try {
+        const decoder = new ImageDecoder({ data, type: 'image/gif' });
+        // The track (and its frameCount) is readable only once the header is
+        // parsed, and Chrome may report no track at all for a GIF (it does
+        // for the shipped ones): then the loop simply stops at the decoder's
+        // out-of-range rejection, one probe frame past the last.
+        if (decoder?.completed && typeof decoder.completed.then === 'function') await decoder.completed;
+        const scratch = document.createElement('canvas');
+        const context = typeof scratch.getContext === 'function' ? scratch.getContext('2d', { willReadFrequently: true }) : null;
+        if (!context) throw new Error('no 2d context for the frame thumbnails');
+        const count = frameCountOf(decoder);
+        const thumbs = [];
+        let width = 0;
+        let height = 0;
+        for (let index = 0; (count === null || index < count) && index < MAX_GIF_FRAMES; index++) {
+          if (isCancelled()) throw new Error('decode cancelled');
+          let bitmap;
+          try {
+            const { image } = await decoder.decode({ frameIndex: index });
+            try {
+              bitmap = await createImageBitmap(image, bitmapResizeOptions(image));
+            } finally {
+              image.close();
+            }
+          } catch (error) {
+            if (owned.length === 0) throw error; // nothing decoded: a genuine failure
+            break; // truncated past the first frame: keep what we have
+          }
+          owned.push(bitmap);
+          width = bitmap.width;
+          height = bitmap.height;
+          thumbs.push(bitmapThumbnail(bitmap, scratch, context));
+        }
+        if (owned.length === 0) throw new Error('the GIF decoded no frames');
+        const plan = planLock(computeDiffSeries(thumbs, THUMB, THUMB), owned.length, peakHint);
+        return { frames: owned, plan, width, height };
+      } catch (error) {
+        throw stageError('decode', error);
+      }
+    }
+
+    function GifCanvasVisual({ ex, tSec, phase, s, handlers = {} }) {
+      const React = require('react');
+      const h = React.createElement;
+      const src = gifSource(ex);
+      // stage: 'canvas' (decoding) | 'ready' | 'img' (the browser decoder) | 'error'
+      const [stage, setStage] = React.useState('canvas');
+      const [imgStatus, setImgStatus] = React.useState('loading'); // on the 'img' stage
+      const canvasRef = React.useRef(null);
+      const packRef = React.useRef(null); // { frames, plan, width, height } | null
+      const liveRef = React.useRef({ ex, tSec, handlers });
+      liveRef.current = { ex, tSec, handlers };
+      const [setCanvas] = React.useState(() => (el) => {
+        canvasRef.current = el;
+      });
+
+      React.useEffect(() => {
+        let cancelled = false;
+        const owned = [];
+        decodeGif(src, owned, () => cancelled, liveRef.current.ex?.visual?.peakFrameHint).then(
+          (pack) => {
+            if (cancelled) {
+              releaseBitmaps(owned); // unmounted mid-flight: the cleanup already ran
+              return;
+            }
+            packRef.current = pack;
+            setStage('ready');
+          },
+          (error) => {
+            if (cancelled) {
+              releaseBitmaps(owned);
+            } else if (error?.vibefitStage === 'decode') {
+              setStage('img');
+            } else {
+              setStage('error');
+            }
+          },
+        );
+        return () => {
+          cancelled = true;
+          packRef.current = null;
+          releaseBitmaps(owned);
+        };
+      }, [src]);
+
+      React.useEffect(() => {
+        if (stage !== 'ready') return undefined;
+        let id = null;
+        let painted = { el: null, index: -1 };
+        const paint = () => {
+          const pack = packRef.current;
+          const el = canvasRef.current;
+          if (pack && el) {
+            const context = typeof el.getContext === 'function' ? el.getContext('2d') : null;
+            if (context) {
+              const live = liveRef.current;
+              const index = currentFrameIndex(pack.plan, live.ex, liveClockSec(live.handlers, live.tSec));
+              // one draw per change: a hold never redraws, the picture is locked
+              if (el !== painted.el || index !== painted.index) {
+                if (el.width !== pack.width) el.width = pack.width;
+                if (el.height !== pack.height) el.height = pack.height;
+                context.drawImage(pack.frames[index] ?? pack.frames[0], 0, 0);
+                painted = { el, index };
+              }
+            }
+          }
+          if (typeof requestAnimationFrame === 'function') id = requestAnimationFrame(paint);
+        };
+        paint(); // the first frame at once; then once per animation frame
+        return () => {
+          if (id !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+        };
+      }, [stage]);
+
+      if (stage === 'error' || (stage === 'img' && imgStatus === 'error')) {
+        return h(RingVisual, { ex, tSec, phase, s, handlers, kind: 'fallback', state: 'error' });
+      }
+      if (stage === 'img') {
+        return visualShell(
+          h,
+          ex,
+          'img',
+          imgStatus,
+          s,
+          h('img', {
+            className: 'vibefit-gif',
+            key: 'gif',
+            src,
+            alt: ex.zhName,
+            'data-pending': imgStatus === 'ready' ? 'false' : 'true',
+            onLoad: () => setImgStatus('ready'),
+            onError: () => setImgStatus('error'),
+          }),
         );
       }
-      const img = h('img', {
-        className: 'vibefit-gif',
-        key: `gif-${ex.gifId}`,
-        src: `${GIF_BASE}/${ex.gifId}.gif`,
-        alt: ex.zhName,
-        'data-pending': gifStatus === 'loading' ? 'true' : 'false',
-        onLoad: () => handlers.onGifLoad?.(ex.gifId),
-        onError: () => handlers.onGifError?.(ex.gifId),
+      const ready = stage === 'ready';
+      return visualShell(
+        h,
+        ex,
+        'canvas',
+        ready ? 'ready' : 'loading',
+        s,
+        h('canvas', {
+          className: 'vibefit-canvas',
+          role: 'img',
+          'aria-label': ex.zhName,
+          'data-pending': ready ? 'false' : 'true',
+          ref: setCanvas,
+        }),
+      );
+    }
+
+    // ── SVG two-state visual ──
+    //
+    // fetch the same-origin SVG → DOMParser (an inert document) → the <svg>
+    // root is sanitized, then adopted into a shadow root on the stage. The
+    // shadow root is the isolation: the shipped visuals carry their own
+    // <style> (generic class names such as .label), which must never reach
+    // the host document — and nothing of the host reaches the figure. The
+    // stage and the <svg> root both carry data-phase ("contract" while the
+    // phase kind is contract, "relax" otherwise): that is what the shipped
+    // SVG's CSS reads to freeze its two poses.
+
+    const SVG_PHASE_CONTRACT = 'contract';
+    const SVG_PHASE_REST = 'relax';
+
+    /** svgPhaseAttr(phase) → 'contract' | 'relax' (a kind string, a phases[]
+     *  element, or nothing → the neutral pose). */
+    function svgPhaseAttr(phase) {
+      const kind = typeof phase === 'string' ? phase : phase?.kind;
+      return kind === SVG_PHASE_CONTRACT ? SVG_PHASE_CONTRACT : SVG_PHASE_REST;
+    }
+
+    // Never adopted: executables, embedding, and SMIL (it can rewrite
+    // attributes at runtime). <style> stays unless it reaches out.
+    const SVG_DROP_ELEMENTS = new Set([
+      'script',
+      'foreignobject',
+      'iframe',
+      'object',
+      'embed',
+      'audio',
+      'video',
+      'canvas',
+      'link',
+      'meta',
+      'base',
+      'handler',
+      'animate',
+      'animatemotion',
+      'animatetransform',
+      'set',
+      'discard',
+    ]);
+    const SVG_FRAGMENT_HREF = /^#[\w:.-]*$/; // in-document references only
+    const SVG_EXTERNAL_REF = /@import|url\s*\(/i;
+
+    const elementName = (el) => String(el?.localName ?? el?.tagName ?? '').toLowerCase();
+    const childElements = (el) => Array.from(el?.children ?? []);
+
+    /** sanitizeSvgElement(root) → root (in place). Event-handler attributes,
+     *  non-fragment hrefs and external references go; ordinary attributes,
+     *  classes and data-* stay. Fail-closed: an element that cannot be
+     *  enumerated (no getAttributeNames) is rejected before this runs. */
+    function sanitizeSvgElement(root) {
+      const visit = (el) => {
+        for (const name of el.getAttributeNames()) {
+          const value = String(el.getAttribute(name) ?? '');
+          const unsafe =
+            /^on/i.test(name) ||
+            ((name === 'href' || name === 'xlink:href') && !SVG_FRAGMENT_HREF.test(value.trim())) ||
+            (name === 'style' && SVG_EXTERNAL_REF.test(value));
+          if (unsafe) el.removeAttribute(name);
+        }
+        for (const child of childElements(el)) {
+          const name = elementName(child);
+          if (SVG_DROP_ELEMENTS.has(name) || (name === 'style' && SVG_EXTERNAL_REF.test(child.textContent || ''))) {
+            el.removeChild(child);
+          } else {
+            visit(child);
+          }
+        }
+      };
+      visit(root);
+      return root;
+    }
+
+    const canSanitize = (el) =>
+      !!el &&
+      typeof el.getAttributeNames === 'function' &&
+      typeof el.removeAttribute === 'function' &&
+      typeof el.removeChild === 'function';
+
+    /** loadSvgElement(url, fetchImpl, ParserClass) → Promise<<svg>>: the
+     *  sanitized root element of the fetched document, not yet mounted.
+     *  Rejects on a non-OK response, a network error, a document without an
+     *  <svg> root, or an environment without fetch / DOMParser / the DOM
+     *  surface the sanitizer needs. */
+    async function loadSvgElement(url, fetchImpl, ParserClass) {
+      if (typeof fetchImpl !== 'function') throw new TypeError('vibefit: fetch is unavailable');
+      const response = await fetchImpl(url);
+      if (!response || !response.ok) throw new Error(`vibefit: GET ${url} → HTTP ${response?.status ?? '?'}`);
+      const text = await response.text();
+      if (typeof ParserClass !== 'function') throw new TypeError('vibefit: DOMParser is unavailable');
+      const doc = new ParserClass().parseFromString(text, 'image/svg+xml');
+      const svg = typeof doc?.querySelector === 'function' ? doc.querySelector('svg') : null;
+      if (!svg) throw new Error(`vibefit: ${url} is not an <svg> document`);
+      if (!canSanitize(svg)) throw new Error(`vibefit: ${url} cannot be sanitized in this environment`);
+      return sanitizeSvgElement(svg);
+    }
+
+    // Where an adopted <svg> lives: the stage's shadow root when the
+    // platform has one (the isolation above), else the stage itself.
+    function svgMountRoot(stage) {
+      if (!stage) return null;
+      if (typeof stage.attachShadow !== 'function') return stage;
+      if (!stage.shadowRoot) stage.attachShadow({ mode: 'open' });
+      return stage.shadowRoot;
+    }
+
+    function mountSvg(stage, svg) {
+      const root = svgMountRoot(stage);
+      if (!root) return false;
+      // sized by its own attributes: the shadow tree is out of the overlay stylesheet's reach
+      svg.setAttribute('width', '100%');
+      svg.setAttribute('height', '100%');
+      if (!childElements(root).includes(svg)) root.appendChild(svg);
+      return true;
+    }
+
+    function unmountSvg(svg) {
+      const parent = svg?.parentNode;
+      if (parent && typeof parent.removeChild === 'function') parent.removeChild(svg);
+    }
+
+    function SvgVisual({ ex, tSec, phase, s, handlers = {} }) {
+      const React = require('react');
+      const h = React.createElement;
+      const src = svgSource(ex);
+      const attr = svgPhaseAttr(phase);
+      const [status, setStatus] = React.useState('loading'); // 'loading' | 'ready' | 'error'
+      const stageRef = React.useRef(null);
+      const svgRef = React.useRef(null);
+      const [setStage] = React.useState(() => (el) => {
+        stageRef.current = el;
+        // a stage element that remounts (not the component) takes the visual over again
+        if (el && svgRef.current) mountSvg(el, svgRef.current);
       });
-      if (gifStatus === 'error') {
-        return h(
-          'div',
-          { className: 'vibefit-media', key: 'media', 'data-phase': phase, 'data-visual': 'fallback' },
-          stage,
-          eyeStageDom(h, s.gifError),
-          ...(extras || []),
+
+      React.useEffect(() => {
+        let cancelled = false;
+        loadSvgElement(src, typeof fetch === 'function' ? fetch : undefined, typeof DOMParser === 'function' ? DOMParser : undefined).then(
+          (svg) => {
+            if (cancelled) return;
+            svgRef.current = svg;
+            mountSvg(stageRef.current, svg);
+            setStatus('ready');
+          },
+          () => {
+            if (!cancelled) setStatus('error');
+          },
         );
+        return () => {
+          cancelled = true;
+          unmountSvg(svgRef.current);
+          svgRef.current = null;
+        };
+      }, [src]);
+
+      // the declarative data-phase on the stage is React's; the adopted
+      // <svg> root is outside React, so its attribute follows imperatively
+      React.useEffect(() => {
+        if (status === 'ready' && svgRef.current) svgRef.current.setAttribute('data-phase', attr);
+      }, [attr, status]);
+
+      if (status === 'error') return h(RingVisual, { ex, tSec, phase, s, handlers, kind: 'fallback', state: 'error' });
+      return visualShell(h, ex, 'svg', status, s, h('div', { className: 'vibefit-svg-stage', 'data-phase': attr, ref: setStage }));
+    }
+
+    // ── breathing ring / eye halo / palm halo / placeholder ──
+    //
+    // One component, three clock-driven or CSS-driven faces:
+    //   - breath ring (inhale/exhale, raise/lower): scale = 0.55 + 0.45·amount,
+    //     inhale grows 0→1 across the phase, exhale shrinks 1→0, anything
+    //     else holds; the second halo lags the first by 1.5s;
+    //   - eye halo: the halos contract and the eye closes (scaleY 1→0.1→1)
+    //     around every blinkAtSec (absolute seconds, ±0.3s);
+    //   - walk prompts: the ring swells around every promptsAtSec (±0.3s);
+    //   - palm halo: CSS-driven — the hands pulse fast while rubbing, slowly
+    //     while cupping (data-pulse).
+    // The clock-driven faces render their state as data-* attributes (the
+    // first paint, the static markup) and a frame loop writes the transforms
+    // from the live clock between the 250ms ticks. The placeholder (a failed
+    // visual, an unknown type) is the CSS-breathing ring carrying the name.
+
+    const RING_REST_SCALE = 0.55; // halo scale at amount 0 (1.0 at amount 1)
+    const RING_CORE_REST_SCALE = 0.6; // the disc: 0.6 → 1.0
+    const RING_PULSE_WINDOW_SEC = 0.3;
+    const RING_HALO_LAG_SEC = 1.5;
+    const RING_BREATH_KINDS = new Set(['inhale', 'exhale', 'raise', 'lower']);
+    const fmtScale = (value) => String(Number(value.toFixed(3)));
+
+    const hasPhaseKind = (ex, predicate) => (Array.isArray(ex?.phases) ? ex.phases : []).some(predicate);
+
+    /** ringAmount(ex, phase, tSec) → 0..1 at tSec: the driven kinds move the
+     *  amount across their phase, every other kind holds what the previous
+     *  driven phase ended on (0 before the first one). */
+    function ringAmount(ex, phase, tSec) {
+      if (!phase) return 0;
+      const p = phaseProgress(phase, tSec);
+      if (phase.kind === 'inhale' || phase.kind === 'raise') return p;
+      if (phase.kind === 'exhale' || phase.kind === 'lower') return 1 - p;
+      let amount = 0;
+      for (const previous of Array.isArray(ex?.phases) ? ex.phases : []) {
+        if (!(Number(previous?.endSec) <= tSec)) break;
+        if (previous?.kind === 'inhale' || previous?.kind === 'raise') amount = 1;
+        else if (previous?.kind === 'exhale' || previous?.kind === 'lower') amount = 0;
+      }
+      return amount;
+    }
+
+    /** pulseAt(times, tSec) → {hit, amount}: a triangular envelope around
+     *  every instant (0 at the ±window edge, 1 on it); times are absolute
+     *  timeline seconds — the library's promptsAtSec/blinkAtSec already are. */
+    function pulseAt(times, tSec) {
+      let hit = false;
+      let amount = 0;
+      for (const at of Array.isArray(times) ? times : []) {
+        const distance = Math.abs(tSec - Number(at));
+        if (!Number.isFinite(distance) || distance > RING_PULSE_WINDOW_SEC + 1e-9) continue;
+        hit = true;
+        amount = Math.max(amount, 1 - distance / RING_PULSE_WINDOW_SEC);
+      }
+      return { hit, amount: Math.min(1, Math.max(0, amount)) };
+    }
+
+    /** ringModel(ex, kind, tSec) → what the ring shows at tSec. */
+    function ringModel(ex, kind, tSec) {
+      const phase = phaseAt(ex, tSec);
+      const breath = kind === 'breath_ring' && hasPhaseKind(ex, (p) => RING_BREATH_KINDS.has(p?.kind));
+      const prompted = kind === 'breath_ring' && hasPhaseKind(ex, (p) => Array.isArray(p?.promptsAtSec) && p.promptsAtSec.length > 0);
+      let drive = 'idle';
+      let pulse = { hit: false, amount: 0 };
+      if (kind === 'eye_halo') {
+        drive = 'timeline';
+        pulse = pulseAt(phase?.blinkAtSec, tSec);
+      } else if (breath || prompted) {
+        drive = 'timeline';
+        if (prompted) pulse = pulseAt(phase?.promptsAtSec, tSec);
+      }
+      const pulseKind = phase?.kind === 'rub_hands' ? 'fast' : phase?.kind === 'cup_warm' ? 'slow' : 'idle';
+      return { phase, drive, breath, prompted, pulse, pulseKind, amount: breath ? ringAmount(ex, phase, tSec) : 0 };
+    }
+
+    function RingVisual({ ex, tSec, s, handlers = {}, kind, state = 'ready' }) {
+      const React = require('react');
+      const h = React.createElement;
+      const liveRef = React.useRef({ ex, tSec, handlers });
+      liveRef.current = { ex, tSec, handlers };
+      const haloARef = React.useRef(null);
+      const haloBRef = React.useRef(null);
+      const coreRef = React.useRef(null);
+      const [setHaloA] = React.useState(() => (el) => { haloARef.current = el; });
+      const [setHaloB] = React.useState(() => (el) => { haloBRef.current = el; });
+      const [setCore] = React.useState(() => (el) => { coreRef.current = el; });
+      const model = ringModel(ex, kind, tSec);
+
+      React.useEffect(() => {
+        if (model.drive !== 'timeline') return undefined;
+        const apply = (at) => {
+          const live = liveRef.current;
+          const current = ringModel(live.ex, kind, at);
+          const swell = current.prompted ? 1 + 0.45 * current.pulse.amount : 1;
+          const shrink = kind === 'eye_halo' ? 1 - 0.45 * current.pulse.amount : 1;
+          const factor = swell * shrink;
+          const lagged = current.breath ? ringAmount(live.ex, phaseAt(live.ex, at - RING_HALO_LAG_SEC), at - RING_HALO_LAG_SEC) : current.amount;
+          if (haloARef.current) haloARef.current.style.transform = `scale(${fmtScale((RING_REST_SCALE + 0.45 * current.amount) * factor)})`;
+          if (haloBRef.current) haloBRef.current.style.transform = `scale(${fmtScale((RING_REST_SCALE + 0.45 * lagged) * factor)})`;
+          const core = coreRef.current;
+          if (core && kind === 'eye_halo') core.style.transform = `scaleY(${fmtScale(1 - 0.9 * current.pulse.amount)})`;
+          else if (core) core.style.transform = `scale(${fmtScale(RING_CORE_REST_SCALE + 0.4 * current.amount)})`;
+        };
+        let id = null;
+        const tick = () => {
+          apply(liveClockSec(liveRef.current.handlers, liveRef.current.tSec));
+          if (typeof requestAnimationFrame === 'function') id = requestAnimationFrame(tick);
+        };
+        tick(); // applied at once; then once per animation frame, from the live clock
+        return () => {
+          if (id !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(id);
+        };
+      }, [model.drive, kind]);
+
+      const wrapAttrs = { className: 'vibefit-halo-wrap', 'data-drive': model.drive, 'data-amount': model.amount.toFixed(2) };
+      if (kind === 'eye_halo') wrapAttrs['data-blink'] = model.pulse.hit ? 'true' : 'false';
+      if (model.prompted) wrapAttrs['data-prompt'] = model.pulse.hit ? 'true' : 'false';
+      if (kind === 'palm_halo') wrapAttrs['data-pulse'] = model.pulseKind;
+
+      const center =
+        kind === 'eye_halo'
+          ? h('span', { className: 'vibefit-eye-icon', ref: setCore }, icon(h, 'eye', 'vibefit-icon'))
+          : kind === 'palm_halo'
+            ? h('span', { className: 'vibefit-palm-icon' }, icon(h, 'hand', 'vibefit-icon'))
+            : h('span', { className: 'vibefit-ring-core', ref: setCore });
+      const loaded = visualType(ex) === 'gif' || visualType(ex) === 'svg_2frame';
+      return visualShell(
+        h,
+        ex,
+        'ring',
+        state,
+        s,
+        h(
+          'div',
+          { className: 'vibefit-ring-stage' },
+          h(
+            'div',
+            wrapAttrs,
+            h('div', { className: 'vibefit-halo vibefit-halo-a', ref: setHaloA }),
+            h('div', { className: 'vibefit-halo vibefit-halo-b', ref: setHaloB }),
+            center,
+          ),
+          h('div', { className: 'vibefit-breathing-text' }, ex.zhName),
+          state === 'error' && loaded ? h('div', { className: 'vibefit-media-hint' }, s.gifError) : null,
+        ),
+      );
+    }
+
+    // The visual component an exercise's visual.type selects. An unknown or
+    // missing type is the placeholder ring in its error state — never a crash.
+    function visualComponent(ex) {
+      const type = visualType(ex);
+      if (type === 'gif') return { component: GifCanvasVisual, kind: type };
+      if (type === 'svg_2frame') return { component: SvgVisual, kind: type };
+      if (type === 'breath_ring' || type === 'eye_halo' || type === 'palm_halo') return { component: RingVisual, kind: type };
+      return { component: RingVisual, kind: 'fallback', state: 'error' };
+    }
+
+    // Media stage (prototype L286–343): 160px in onboarding → 256px in
+    // practice. The hidden <audio> rides along in the static tree (its ref
+    // is the overlay's stable attach callback); the visual sits next to it.
+    function mediaDom(h, ex, tSec, phase, s, handlers, view, stage, extras) {
+      const audio = h('audio', { className: 'vibefit-audio', preload: 'auto', ref: handlers.onAttachAudio });
+      let visual;
+      if (visualType(ex) === 'gif' && !canDecodeGif()) {
+        visual = gifImgDom(h, ex, tSec, phase, s, handlers, view);
+      } else {
+        const { component, kind, state } = visualComponent(ex);
+        visual = h(component, { key: 'visual', ex, tSec, phase, s, handlers, kind, state });
       }
       return h(
         'div',
-        { className: 'vibefit-media', key: 'media', 'data-phase': phase, 'data-visual': gifStatus === 'ready' ? 'gif' : 'loading' },
-        stage,
-        gifStatus === 'ready'
-          ? null
-          : h(
-              'div',
-              { className: 'vibefit-media-loading', key: 'loading' },
-              h('span', { className: 'vibefit-spinner' }),
-              h('span', { className: 'vibefit-media-hint' }, s.gifLoading),
-            ),
-        img,
+        { className: 'vibefit-media', key: 'media', 'data-phase': stage, 'data-visual': visualType(ex) },
+        audio,
+        visual,
         ...(extras || []),
       );
     }
 
     // Quick-peek key points popover (prototype L327–333, togglePeekKeyPoints
-    // L1606): titles only, tags as the step index.
+    // L1606): the intro cards as one-liners, then the contraindication.
     function peekDom(h, ex, s, handlers) {
-      const steps = Array.isArray(ex.steps) ? ex.steps : [];
+      const cues = Array.isArray(ex.introCues) ? ex.introCues : [];
+      const contraindication = typeof ex.contraindication === 'string' ? ex.contraindication : '';
       return h(
         'div',
         { className: 'vibefit-peek', key: 'peek' },
@@ -1925,73 +2820,107 @@ window.__ModuleLoader__.load({
           h('span', { className: 'vibefit-peek-title' }, s.peekTitle),
           h('button', { className: 'vibefit-peek-close', type: 'button', onClick: () => handlers.onTogglePeek?.() }, s.peekClose),
         ),
-        h(
-          'div',
-          { className: 'vibefit-peek-list' },
-          ...steps.map((step, index) =>
-            h(
+        cues.length > 0
+          ? h(
               'div',
-              { className: 'vibefit-peek-step', key: index },
-              h('span', { className: 'vibefit-peek-tag' }, step?.tag ?? ''),
-              h('span', { className: 'vibefit-peek-item' }, step?.title ?? ''),
-            ),
-          ),
-        ),
+              { className: 'vibefit-peek-list' },
+              ...cues.map((cue, index) =>
+                h(
+                  'div',
+                  { className: 'vibefit-peek-step', key: index },
+                  h('span', { className: 'vibefit-peek-tag' }, `${index + 1} / ${cues.length}`),
+                  h('span', { className: 'vibefit-peek-item' }, cue?.text ?? ''),
+                ),
+              ),
+            )
+          : null,
+        contraindication
+          ? h(
+              'div',
+              { className: 'vibefit-peek-contra' },
+              h('span', { className: 'vibefit-peek-contra-tag' }, s.contraindicationTag),
+              contraindication,
+            )
+          : null,
       );
     }
 
-    // Three segmented step bars (prototype L1984–2008): each fills across
-    // its own step window (0.5s floor per window), the active label darkens.
+    // Onboarding windows: card i is up from its own cardSwitchAtSec until the
+    // next card's (the last one until practiceStartSec); its step bar fills
+    // across exactly that window. Without cues there is nothing to fill.
+    function introCues(ex) {
+      const cues = Array.isArray(ex?.introCues) ? ex.introCues : [];
+      const end = Number(ex?.timeline?.practiceStartSec);
+      return cues.map((cue, index) => {
+        const start = Number(cue?.cardSwitchAtSec);
+        const next = index + 1 < cues.length ? Number(cues[index + 1]?.cardSwitchAtSec) : end;
+        return {
+          start: Number.isFinite(start) && start >= 0 ? start : 0,
+          end: Number.isFinite(next) ? next : Number.isFinite(end) ? end : 0,
+        };
+      });
+    }
+
+    /** stepFills(ex, tSec) → 0..100 per intro card at tSec. */
     function stepFills(ex, tSec) {
-      const tl = ex?.timeline || {};
-      const step2At = Number(tl.step2At) || 0;
-      const step3At = Number(tl.step3At) || 0;
-      const onboardingSec = Number(tl.onboardingSec) || 0;
       const t = Math.max(0, Number(tSec) || 0);
-      const pct = (ratio) => Math.min(100, Math.max(0, ratio * 100));
-      if (t < step2At) return [pct(t / Math.max(0.5, step2At)), 0, 0];
-      if (t < step3At) return [100, pct((t - step2At) / Math.max(0.5, step3At - step2At)), 0];
-      return [100, 100, pct((t - step3At) / Math.max(0.5, onboardingSec - step3At))];
+      return introCues(ex).map(({ start, end }) => {
+        if (t < start || !(end > start)) return t < start ? 0 : 100;
+        return Math.min(100, ((t - start) / (end - start)) * 100);
+      });
     }
 
     const pctText = (value) => `${value.toFixed(1)}%`;
 
-    // Stage 1 panel (prototype L348–392): step bars, the active step card
-    // (tag + mute hint / headline / detail) and the skip row.
+    // Stage 1 panel (prototype L348–392): one step bar per intro card, the
+    // active card (tag + mute hint / the sentence), the contraindication in
+    // small print, and the skip row.
     function onboardingDom(h, ex, tSec, record, s, handlers) {
-      const steps = Array.isArray(ex.steps) ? ex.steps : [];
-      const active = currentStepIndex(ex, tSec);
+      const cues = Array.isArray(ex.introCues) ? ex.introCues : [];
+      const active = introCueIndex(ex, tSec);
       const fills = stepFills(ex, tSec);
-      const step = steps[active];
-      const remain = Math.max(1, Math.ceil(ex.timeline.onboardingSec - tSec));
-      const labels = Array.isArray(s.stepLabels) ? s.stepLabels : [];
+      const cue = cues[active];
+      const startSec = Number(ex?.timeline?.practiceStartSec);
+      const remain = Math.max(1, Math.ceil((Number.isFinite(startSec) ? startSec : tSec + 1) - tSec));
+      const contraindication = typeof ex.contraindication === 'string' ? ex.contraindication : '';
       return h(
         'div',
         { className: 'vibefit-onboarding', key: 'onboarding' },
-        h(
-          'div',
-          { className: 'vibefit-steps' },
-          ...fills.map((fill, index) =>
-            h(
+        cues.length > 0
+          ? h(
               'div',
-              { className: 'vibefit-step', 'data-active': index === active ? 'true' : 'false', key: index },
-              h('div', { className: 'vibefit-step-bar' }, h('div', { className: 'vibefit-step-fill', style: { width: pctText(fill) } })),
-              h('div', { className: 'vibefit-step-label' }, labels[index] ?? ''),
-            ),
-          ),
-        ),
+              { className: 'vibefit-steps' },
+              ...fills.map((fill, index) =>
+                h(
+                  'div',
+                  { className: 'vibefit-step', 'data-active': index === active ? 'true' : 'false', key: index },
+                  h('div', { className: 'vibefit-step-bar' }, h('div', { className: 'vibefit-step-fill', style: { width: pctText(fill) } })),
+                  h('div', { className: 'vibefit-step-label' }, `第 ${index + 1} 步`),
+                ),
+              ),
+            )
+          : null,
         h(
           'div',
           { className: 'vibefit-step-card' },
-          h(
-            'div',
-            { className: 'vibefit-step-card-head' },
-            h('span', { className: 'vibefit-step-tag' }, step?.tag ?? ''),
-            h('span', { className: 'vibefit-step-mute-hint' }, record.isMuted ? s.muteHintMuted : s.muteHintUnmuted),
-          ),
-          h('div', { className: 'vibefit-step-title' }, step?.title ?? ''),
-          h('div', { className: 'vibefit-step-detail' }, step?.detail ?? ''),
+          cues.length > 0
+            ? h(
+                'div',
+                { className: 'vibefit-step-card-head' },
+                h('span', { className: 'vibefit-step-tag' }, `${active + 1} / ${cues.length}`),
+                h('span', { className: 'vibefit-step-mute-hint' }, record.isMuted ? s.muteHintMuted : s.muteHintUnmuted),
+              )
+            : h('span', { className: 'vibefit-step-mute-hint' }, record.isMuted ? s.muteHintMuted : s.muteHintUnmuted),
+          h('div', { className: 'vibefit-step-text' }, cue?.text ?? ''),
         ),
+        contraindication
+          ? h(
+              'div',
+              { className: 'vibefit-contraindication' },
+              h('span', { className: 'vibefit-contraindication-tag' }, s.contraindicationTag),
+              contraindication,
+            )
+          : null,
         h(
           'div',
           { className: 'vibefit-onboarding-foot' },
@@ -2001,16 +2930,26 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // Stage 2 HUD (prototype L397–439): big countdown + phase pill + rep
+    // The HUD's remaining seconds: ceil(end − t) so the number changes on the
+    // same tick the audio crosses a second (a hair of slack keeps 43.0000000001 → 44 away).
+    const secondsLeft = (ex, tSec) => {
+      const endSec = Number(ex?.timeline?.bellDoneAtSec);
+      const left = Number.isFinite(endSec) ? endSec - tSec : 0;
+      return Math.max(0, Math.ceil(left - 1e-9));
+    };
+
+    // Stage 2 HUD (prototype L397–439): big countdown + phase pill + set/rep
     // badge, the ? peek button, and the edge-to-edge hairline progress bar
-    // (practice window only: (t − onboarding) / (end − onboarding)).
-    function practiceHudDom(h, ex, tSec, s, handlers, view) {
-      const practiceT = Math.max(0, tSec - ex.timeline.onboardingSec);
-      const left = Math.max(0, Math.ceil(ex.timeline.practiceEndSec - tSec));
-      const { reps, repIndex } = repTiming(ex, practiceT);
-      const kind = phaseOf(ex, practiceT);
-      const practiceDur = Math.max(1, ex.timeline.practiceEndSec - ex.timeline.onboardingSec);
-      const progress = Math.min(100, (practiceT / practiceDur) * 100);
+    // across the practice window (practiceStartSec → bellDoneAtSec).
+    function practiceHudDom(h, ex, tSec, phase, s, handlers, view) {
+      const startSec = Number(ex?.timeline?.practiceStartSec);
+      const endSec = Number(ex?.timeline?.bellDoneAtSec);
+      const done = !phase && Number.isFinite(endSec) && tSec >= endSec;
+      const label = phase ? phaseLabel(ex, phase) : done ? s.phaseDone : '';
+      const kind = phase ? String(phase.kind ?? '') : done ? 'done' : '';
+      const span = Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec ? endSec - startSec : 1;
+      const progress = Math.min(100, Math.max(0, ((tSec - startSec) / span) * 100));
+      const badge = phase ? progressLabel(ex, phase) || s.immersing : '';
       const peekOpen = !!view?.peekOpen;
       return h(
         'div',
@@ -2024,14 +2963,14 @@ window.__ModuleLoader__.load({
             h(
               'div',
               { className: 'vibefit-countdown-group' },
-              h('span', { className: 'vibefit-countdown' }, String(left).padStart(2, '0')),
+              h('span', { className: 'vibefit-countdown' }, String(secondsLeft(ex, tSec)).padStart(2, '0')),
               h('span', { className: 'vibefit-countdown-unit' }, 's'),
             ),
             h(
               'div',
               { className: 'vibefit-phase-group' },
-              h('span', { className: 'vibefit-phase-label', 'data-kind': kind }, practicePhaseLabel(ex, practiceT)),
-              h('span', { className: 'vibefit-rep-badge' }, reps > 1 ? `第 ${repIndex + 1} / ${reps} 组` : s.immersing),
+              h('span', { className: 'vibefit-phase-label', 'data-kind': kind }, label),
+              h('span', { className: 'vibefit-rep-badge' }, badge),
             ),
           ),
           h(
@@ -2055,8 +2994,9 @@ window.__ModuleLoader__.load({
     }
 
     // Completion overlay (prototype L336–342 + markCurrentDomainCompleted
-    // L1676–1680): covers the media area, never the whole card.
-    function celebratingDom(h, domainName, doneCount, total, s) {
+    // L1676–1680): covers the media area, never the whole card. The log is
+    // written when the celebration ends, so the count excludes this break.
+    function celebratingDom(h, ex, doneCount, total, s) {
       const sub =
         total > 0 && doneCount >= total
           ? `今日 ${doneCount}/${total} 全部达成 · ${s.celebrateAllDone}`
@@ -2065,50 +3005,40 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'vibefit-celebrating', key: 'celebrating' },
         h('div', { className: 'vibefit-celebrate-icon' }, icon(h, 'check', 'vibefit-icon')),
-        h('div', { className: 'vibefit-celebrate-text' }, `「${domainName}」今日放松已完成`),
+        h('div', { className: 'vibefit-celebrate-text' }, `「${ex.zhName}」今日放松已完成`),
         h('div', { className: 'vibefit-celebrate-sub' }, sub),
       );
     }
 
+    /** renderVibeFit(h, ui, data, str, handlers, view) → vdom.
+     *  A practice/celebrating snapshot whose session id is not in the library
+     *  renders the bare overlay root (the reducer never starts one). */
     function renderVibeFit(h, ui, data, str, handlers = {}, view = {}) {
       const s = { ...DEFAULT_STRINGS, ...(str || {}) };
       const viewMode = ui?.viewMode || 'pill';
       const record = ui?.record || {};
-      const completed = Array.isArray(record.completedDomains) ? record.completedDomains : [];
-      const domains = Array.isArray(data?.painDomains) ? data.painDomains : [];
-      const exercises = (data && data.exercises) || {};
-      const total = domains.length;
-      const doneCount = domains.filter((d) => completed.includes(d.id)).length;
+      const doneCount = loggedCount(record);
+      const total = dayBudget(data);
 
-      let body;
+      let body = null;
       if (viewMode === 'hub') {
         body = hubDom(h, record, data, doneCount, total, s, handlers);
-      } else if (viewMode === 'practice') {
+      } else if (viewMode === 'practice' || viewMode === 'celebrating') {
         const session = ui?.session;
-        const ex = session ? exercises[session.id] : undefined;
+        const ex = session ? findExercise(data, session.id) : null;
         if (ex) {
           const tSec = (Number(session.elapsedMs) || 0) / 1000;
-          const onboarding = tSec < ex.timeline.onboardingSec;
-          const peekOpen = !onboarding && !!view?.peekOpen;
+          const startSec = Number(ex?.timeline?.practiceStartSec);
+          const onboarding = viewMode === 'practice' && !(Number.isFinite(startSec) && tSec >= startSec);
+          const peekOpen = viewMode === 'practice' && !onboarding && !!view?.peekOpen;
+          const phase = phaseAt(ex, tSec);
+          const extras = [];
+          if (viewMode === 'celebrating') extras.push(celebratingDom(h, ex, doneCount, total, s));
+          else if (peekOpen) extras.push(peekDom(h, ex, s, handlers));
           body = [
             cardHeadDom(h, ex, record, s, handlers),
-            onboarding
-              ? mediaDom(h, ex, s, handlers, view, 'onboarding')
-              : mediaDom(h, ex, s, handlers, view, 'practice', peekOpen ? [peekDom(h, ex, s, handlers)] : []),
-            onboarding ? onboardingDom(h, ex, tSec, record, s, handlers) : practiceHudDom(h, ex, tSec, s, handlers, view),
-          ];
-        }
-      } else if (viewMode === 'celebrating') {
-        const session = ui?.session;
-        const ex = session ? exercises[session.id] : undefined;
-        if (ex) {
-          const domainName = ex.domainName || domains.find((d) => d.id === ex.domainId)?.name || ex.domainId || '';
-          const finished = { ...ex, domainName };
-          const tSec = (Number(session.elapsedMs) || 0) / 1000;
-          body = [
-            cardHeadDom(h, finished, record, s, handlers),
-            mediaDom(h, ex, s, handlers, view, 'practice', [celebratingDom(h, domainName, doneCount, total, s)]),
-            practiceHudDom(h, ex, tSec, s, handlers, { peekOpen: false }),
+            mediaDom(h, ex, tSec, phase, s, handlers, view, onboarding ? 'onboarding' : 'practice', extras),
+            onboarding ? onboardingDom(h, ex, tSec, record, s, handlers) : practiceHudDom(h, ex, tSec, phase, s, handlers, { peekOpen }),
           ];
         }
       } else {
@@ -2125,15 +3055,18 @@ window.__ModuleLoader__.load({
 
     // ═════════════════════════════════════════════════════════════════════
     // Overlay component (Task 8): mounts Task 7's store and drives audio.
-    // The WebCodecs/ImageDecoder → canvas GIF live path is Task 10; here the
-    // media area falls back to <img> (or a breathing ring for the no-GIF eye
-    // poses) and the audio command surface is applied through
-    // planAudioCommands to the attached element.
+    // The media area's visuals are the v2 components above (WebCodecs GIF
+    // frame locker, two-state SVG, phase-driven rings; <img> and the ring
+    // placeholder as degradations); the audio command surface is applied
+    // through planAudioCommands to the attached element.
     // ═════════════════════════════════════════════════════════════════════
 
     function audioTarget(state) {
       const session = state?.session;
-      const ex = session && state?.data ? state.data.exercises?.[session.id] : null;
+      // The library is an `exercises[]` array (v2); an id-keyed map is still
+      // tolerated. The track name is the exercise id (every audioFile is
+      // `assets/audio/<id>.mp3`).
+      const ex = session && state?.data ? findExercise(state.data, session.id) : null;
       const view = state?.viewMode;
       // The track keeps running through the 850ms completion overlay so the
       // ~4s outro chime after practiceEndSec finishes (prototype
@@ -2199,16 +3132,15 @@ window.__ModuleLoader__.load({
         const state = React.useSyncExternalStore(store.subscribe, store.getSnapshot);
 
         // Component-local UI state — pure presentation, never in the
-        // reducer: the peek popover and the <img> load status. Both are
-        // keyed to the exercise they belong to, so a session change resets
-        // them on the next render without an effect.
+        // reducer: the peek popover and the <img> fallback's load status.
+        // Both are keyed to the session they belong to, so a new session
+        // resets them on the next render without an effect.
         const sessionId = state?.session?.id ?? null;
-        const gifId = sessionId ? state?.data?.exercises?.[sessionId]?.gifId ?? null : null;
         const [peek, setPeek] = React.useState({ id: null, open: false });
         const [gif, setGif] = React.useState({ id: null, status: 'loading' });
         const view = {
           peekOpen: peek.id === sessionId && peek.open,
-          gifStatus: gif.id === gifId ? gif.status : 'loading',
+          gifStatus: gif.id === sessionId ? gif.status : 'loading',
         };
 
         // Unmount only: release the audio element.
@@ -2248,6 +3180,11 @@ window.__ModuleLoader__.load({
           onGifLoad: (id) => setGif({ id, status: 'ready' }),
           onGifError: (id) => setGif({ id, status: 'error' }),
           onAttachAudio,
+          // The visuals' clock between ticks: the <audio> position while the
+          // element is the trusted master (readAudioClockMs), else the
+          // render-time elapsedMs — one clock for picture and sound.
+          onReadClock: () =>
+            state.viewMode === 'practice' && state.session ? readAudioClockMs(audioEl, state.session.elapsedMs) : undefined,
         };
 
         return renderVibeFit(React.createElement, state, state.data, strings, handlers, view);
@@ -2308,8 +3245,15 @@ window.__ModuleLoader__.load({
         createInitialState,
         advance,
         pickUnfinished,
-        currentStepIndex,
+        introCueIndex,
         formatCountdown,
+        phaseAt,
+        phaseLabel,
+        setLabel,
+        progressLabel,
+        loggedCount,
+        dayBudget,
+        visuals: { canDecodeGif, gifSource, svgSource, svgPhaseAttr, sanitizeSvgElement, loadSvgElement, ringModel },
         createDispatcher,
         wireSession,
         boot,

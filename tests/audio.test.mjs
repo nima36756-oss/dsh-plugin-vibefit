@@ -14,6 +14,7 @@
 // healthy element through `readAudioClockMs` → reducer tick `audioMs`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { loadClient } from './helpers/load-client.mjs';
 
 const { planAudioCommands, audioTarget, readAudioClockMs } = loadClient();
@@ -227,6 +228,36 @@ test('audio-plays-while-muted-on-load', () => {
     { src: SRC, elapsedMs: 0, isMuted: true, playing: true },
   );
   assert.deepEqual(plain(firstMute), [{ setMuted: true }, 'load', { setLoop: false }, 'play']);
+});
+
+test('audio-target-reads-the-v2-exercise-array', () => {
+  // The v2 library is an `exercises[]` array (Task 1); the audio target must
+  // find the session's exercise there — otherwise `active` is false and the
+  // track never starts on the shipped data. The id-keyed map stays tolerated.
+  const ex = { id: 'walk_break', audioFile: 'assets/audio/walk_break.mp3' };
+  const arrayState = {
+    viewMode: 'practice',
+    record: { isMuted: false },
+    data: { exercises: [ex] },
+    session: { id: 'walk_break', elapsedMs: 12_000 },
+  };
+  const target = audioTarget(arrayState);
+  assert.equal(target.src, 'vibefit-assets/audio/walk_break.mp3', 'the track of the array-shaped exercise');
+  assert.equal(target.elapsedMs, 12_000);
+  assert.equal(target.playing, true);
+  assert.equal(target.freeRunning, false);
+  const mapState = { ...arrayState, data: { exercises: { walk_break: ex } } };
+  assert.deepEqual(plain(audioTarget(mapState)), plain(target), 'the id-keyed map is still tolerated');
+  // an unknown session id releases the element
+  const unknown = audioTarget({ ...arrayState, session: { id: 'nope', elapsedMs: 1000 } });
+  assert.equal(unknown.src, '');
+  assert.equal(unknown.playing, false);
+  // the shipped library: every exercise resolves to its own audioFile basename
+  const library = JSON.parse(readFileSync(new URL('../data/exercises.json', import.meta.url), 'utf8'));
+  for (const item of library.exercises) {
+    const t = audioTarget({ ...arrayState, data: library, session: { id: item.id, elapsedMs: 1000 } });
+    assert.equal(t.src, `vibefit-assets/audio/${item.audioFile.split('/').pop()}`, item.id);
+  }
 });
 
 test('audio-continues-through-celebrating-then-releases-on-pill', () => {

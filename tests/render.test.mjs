@@ -1,409 +1,401 @@
-// Overlay vdom renderer tests (Task 8).
+// Overlay vdom renderer tests (Task 8) + v2 phase-locked visuals (Task 3).
 //
 // `renderVibeFit` is a pure vdom function: it receives `h` (React.createElement)
 // and a snapshot (`ui`) + library (`data`) + string map (`str`), and returns a
-// single React element tree. These tests serialize it with react-dom/server
-// and assert on the real strings the overlay must surface.
+// single React element tree whose media area embeds the v2 visual components
+// (GIF frame locker, SVG two-state, breathing ring / halos). Three lenses:
+//   - real React (`renderToStaticMarkup`): the markup the overlay surfaces;
+//   - a hook runtime (`makeHookRuntime`): renders the component functions
+//     with useState/useRef/useEffect so their effects can be driven by hand
+//     (fetch → decode → draw, SVG injection, rAF clock steps);
+//   - sandbox globals (a fake ImageDecoder, fetch, DOMParser, canvas) that
+//     stand in for the browser the way the page exposes them to client.js.
+//
+// The practice fixtures are the SHIPPED data/exercises.json: phases[],
+// introCues[] and contraindication are read from it, never re-typed here.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { loadClient } from './helpers/load-client.mjs';
 
-const { renderVibeFit } = loadClient();
 const h = React.createElement;
+const reactRequire = (name) => {
+  if (name === 'react') return React;
+  throw new Error(`unexpected require('${name}')`);
+};
+
+// The browser without WebCodecs: the <img> fallback path.
+const plainClient = loadClient(undefined, { require: reactRequire });
+
+const LIB = JSON.parse(readFileSync(new URL('../data/exercises.json', import.meta.url), 'utf8'));
+const byId = (id) => LIB.exercises.find((ex) => ex.id === id);
 
 // ── fixtures ──
 
-const DOMAINS = [
-  { id: 'waist', name: '腰酸', sub: '腰椎与侧腰减压', moves: ['waist_1', 'waist_2'] },
-  { id: 'shoulder', name: '肩周疼', sub: '颈侧与肩胛松解', moves: ['shoulder_1', 'shoulder_2'] },
-  { id: 'finger', name: '手指僵硬', sub: '指屈肌与腕管滑润', moves: ['finger_1', 'finger_2'] },
-  { id: 'leg', name: '腿僵硬', sub: '小腿静脉回流泵血', moves: ['leg_1', 'leg_2'] },
-  { id: 'eye', name: '眼睛干涩', sub: '远眺与掌心温敷', moves: ['eye_1', 'eye_2'] },
-];
+const tiers = (light = [], medium = [], heavy = []) => ({ light, medium, heavy });
+const FULL = tiers(['a', 'b', 'c', 'd'], ['e', 'f', 'g'], ['h', 'i']); // 9 = the day's budget
 
-const ZH = {
-  waist_1: '站立交扣上举侧腰拉伸',
-  waist_2: '站立骨盆后倾松解下腰',
-  shoulder_1: '站立扶头颈侧斜方肌拉伸',
-  shoulder_2: '站立前推展背松解肩胛缝',
-  finger_1: '站立伸臂扳五指屈肌牵伸',
-  finger_2: '站立五指张握与双腕环绕',
-  leg_1: '站立扶桌双脚慢速提踵',
-  leg_2: '站立扶桌弓步小腿后侧牵伸',
-  eye_1: '坐姿六米远眺与完全眨眼',
-  eye_2: '坐姿搓热掌心闭眼温敷',
-};
+// The shipped policy defaults the overlay to muted (policy.defaultMuted).
+function ui(viewMode, { session = null, isMuted = true, completedByTier = tiers(), pending = false, data = LIB } = {}) {
+  return { viewMode, record: { version: 2, dayKey: '2026-12-04', completedByTier, lastBreakEndAt: 0, isMuted }, data, session, pending };
+}
+const sessionAt = (id, tSec) => ({ id, elapsedMs: tSec * 1000, credited: false });
+const practice = (id, tSec, opts = {}) => ui('practice', { session: sessionAt(id, tSec), ...opts });
+const celebrating = (id, completedByTier = tiers()) =>
+  ui('celebrating', { session: { ...sessionAt(id, byId(id).timeline.bellDoneAtSec), credited: true }, completedByTier });
 
-function makeExercise(id, domainId, practice, timeline, gifId = id) {
-  return {
-    id,
-    domainId,
-    domainName: domainId,
-    zhName: ZH[id],
-    postureTag: '推椅站立',
-    gifId,
-    endpoints: [],
-    exactNames: [],
-    timeline: { totalSec: timeline.practiceEndSec + 4, ...timeline },
-    practice,
-    steps: [
-      { tag: '1 / 3 · 起立准备', title: '起立准备：站直延展脊柱', detail: '进入起立准备，双脚踩稳，先把脊柱向上拔长。' },
-      { tag: '2 / 3 · 发力与酸胀点', title: '呼气侧弯：找到发力酸胀点', detail: '缓慢发力侧倾，感受目标肌群的牵拉。' },
-      { tag: '3 / 3 · 避坑红线', title: '保持躯干稳定别屏息', detail: '保持姿势正确，呼吸均匀不要憋气。' },
-    ],
+// Real-React markup of a snapshot (the strings the overlay must surface).
+function markup(state, view = {}, handlers = {}, client = plainClient) {
+  return renderToStaticMarkup(client.renderVibeFit(h, state, state.data, undefined, handlers, view));
+}
+
+// ── a hook runtime for the component paths ──
+//
+// One component instance, React-18 commit order: render → refs → passive
+// effects; an effect whose deps changed re-runs after its previous cleanup;
+// a setState marks the tree dirty and the test re-renders by rendering
+// again. Only what the visual components use is implemented.
+function makeHookRuntime() {
+  const slots = [];
+  let cursor = 0;
+  let pending = [];
+  const sameDeps = (a, b) => !!a && !!b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]));
+  const runtime = {
+    React: {
+      createElement: (type, props, ...children) => {
+        const merged = { ...(props === undefined ? {} : props) };
+        if (children.length) merged.children = children.length === 1 ? children[0] : children;
+        return { type, props: merged };
+      },
+      useState(initial) {
+        const index = cursor++;
+        if (!(index in slots)) slots[index] = { value: typeof initial === 'function' ? initial() : initial };
+        const slot = slots[index];
+        return [
+          slot.value,
+          (next) => {
+            slot.value = typeof next === 'function' ? next(slot.value) : next;
+            runtime.dirty = true;
+          },
+        ];
+      },
+      useRef(initial) {
+        const index = cursor++;
+        if (!(index in slots)) slots[index] = { current: initial };
+        return slots[index];
+      },
+      useEffect(fn, deps) {
+        const index = cursor++;
+        const previous = slots[index];
+        if (!sameDeps(previous?.deps, deps)) {
+          slots[index] = { deps };
+          pending.push(() => {
+            if (typeof previous?.cleanup === 'function') previous.cleanup();
+            slots[index].cleanup = fn();
+          });
+        }
+      },
+      useMemo(fn, deps) {
+        const index = cursor++;
+        const previous = slots[index];
+        if (!sameDeps(previous?.deps, deps)) slots[index] = { deps, value: fn() };
+        return slots[index].value;
+      },
+    },
+    dirty: false,
+    render(produce, attach) {
+      cursor = 0;
+      pending = [];
+      runtime.dirty = false;
+      const tree = produce();
+      if (attach) attach(tree);
+      const effects = pending;
+      pending = [];
+      for (const effect of effects) effect();
+      return tree;
+    },
+    unmount() {
+      for (const slot of slots) if (typeof slot?.cleanup === 'function') slot.cleanup();
+      slots.length = 0;
+    },
   };
+  return runtime;
 }
 
-const HOLD = { mode: 'hold', unilateral: true, reps: 2, moveSec: 4, holdSec: 8, relaxSec: 3.2 };
-const RHYTHMIC = { mode: 'rhythmic', unilateral: false, reps: 6, moveSec: 2.2, holdSec: 0, relaxSec: 2.2 };
-const EYE = { mode: 'eye', unilateral: false, reps: 1, moveSec: 22, holdSec: 0, relaxSec: 0 };
+// Expand function components (depth-first, inside the runtime's render so
+// their hooks land on the runtime's slots).
+function flatten(node) {
+  if (node === null || node === undefined || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map(flatten);
+  if (typeof node.type === 'function') return flatten(node.type(node.props));
+  return { ...node, props: { ...node.props, children: flatten(node.props.children) } };
+}
 
-function buildData() {
-  const exercises = {};
-  for (const domain of DOMAINS) {
-    for (const id of domain.moves) {
-      const isEye = id.startsWith('eye');
-      const isRhythmic = id === 'finger_2' || id === 'leg_1';
-      const ex = makeExercise(
-        id,
-        domain.id,
-        isEye ? EYE : isRhythmic ? RHYTHMIC : HOLD,
-        { step2At: 7, step3At: 14, onboardingSec: isEye ? 18 : 19, practiceEndSec: 50 },
-        isEye ? null : id,
-      );
-      ex.domainName = domain.name; // real library carries the Chinese domain name
-      if (isEye) ex.eyePrompt = '请把视线移向 6 米外 · 慢速完全眨眼';
-      exercises[id] = ex;
-    }
+// Minimal DOM doubles: enough element for a ref target, enough canvas for
+// thumbnails (getImageData hands back the pixels of the bitmap last drawn).
+function fakeNode(tag) {
+  const node = {
+    tagName: String(tag).toUpperCase(),
+    className: '',
+    style: {},
+    attrs: {},
+    children: [],
+    parentNode: null,
+    removed: [],
+    width: 0,
+    height: 0,
+    textContent: '',
+    setAttribute(name, value) {
+      this.attrs[name] = String(value);
+    },
+    getAttribute(name) {
+      return this.attrs[name];
+    },
+    getAttributeNames() {
+      return Object.keys(this.attrs);
+    },
+    removeAttribute(name) {
+      delete this.attrs[name];
+    },
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    },
+    removeChild(child) {
+      this.children = this.children.filter((c) => c !== child);
+      this.removed.push(child);
+      child.parentNode = null;
+      return child;
+    },
+    // Element.attachShadow: a #shadow-root node with the ParentNode face
+    attachShadow() {
+      this.shadowRoot = fakeNode('#shadow-root');
+      return this.shadowRoot;
+    },
+  };
+  if (tag === 'canvas') {
+    node.ctx = {
+      draws: [],
+      drawImage(bitmap) {
+        this.draws.push(bitmap);
+        this.last = bitmap;
+      },
+      getImageData() {
+        return { data: this.last ? this.last.pixels : new Uint8ClampedArray(32 * 32 * 4) };
+      },
+    };
+    node.getContext = () => node.ctx;
   }
-  return { painDomains: DOMAINS, exercises };
+  return node;
 }
 
-const ALL = ['waist', 'shoulder', 'finger', 'leg', 'eye'];
-
-function ui(viewMode, { completedDomains = [], isMuted = false, session = null } = {}) {
-  return { viewMode, record: { completedDomains, isMuted }, session };
-}
-
-function render(state, data, view) {
-  return renderToStaticMarkup(renderVibeFit(h, state, data, undefined, {}, view));
-}
-
-// Raw vdom tree for structural assertions (no HTML serialization).
-function vdom(state, data, handlers = {}, view = {}) {
-  return renderVibeFit(h, state, data, undefined, handlers, view);
-}
-
-// ── tests ──
-
-test('pill-shows-progress', () => {
-  const data = buildData();
-  const idle = render(ui('pill', { completedDomains: [] }), data);
-  assert.ok(idle.includes('工位放松'), 'idle pill label is the default');
-  assert.ok(idle.includes('0/5'), '0 of 5 progress badge');
-
-  const done = render(ui('pill', { completedDomains: ['waist', 'shoulder', 'finger', 'leg', 'eye'] }), data);
-  assert.ok(done.includes('今日已放松'), 'completed pill label');
-  assert.ok(done.includes('5/5'), '5 of 5 progress badge');
-});
-
-test('hub-lists-10-move-buttons', () => {
-  const data = buildData();
-  const markup = render(ui('hub'), data);
-  assert.equal((markup.match(/data-vibefit-move=/g) ?? []).length, 10, '5 domains × 2 moves each');
-  assert.ok(markup.includes('站立交扣上举侧腰拉伸'), 'waist_1 zhName rendered');
-});
-
-test('onboarding-shows-step1-and-skip', () => {
-  const data = buildData();
-  const t0 = render(ui('practice', { session: { id: 'waist_1', elapsedMs: 0 } }), data);
-  assert.ok(t0.includes('1 / 3 · 起立准备'), 'step 1 tag is shown at t=0');
-  assert.ok(t0.includes('跳过要点'), 'skip button is shown during onboarding');
-
-  const tMid = render(ui('practice', { session: { id: 'waist_1', elapsedMs: 10 * 1000 } }), data);
-  assert.ok(tMid.includes('2 / 3 · 发力与酸胀点'), 'step 2 card at t=10 (between step2At and step3At)');
-  assert.ok(!tMid.includes('1 / 3 · 起立准备'), 'step 1 tag is gone at t=10');
-});
-
-test('practice-hides-text-shows-countdown', () => {
-  const data = buildData();
-  const tree = vdom(ui('practice', { session: { id: 'waist_1', elapsedMs: 20 * 1000 } }), data);
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown')[0]), '30', 'countdown shows ceil(50 − 20) = 30');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown-unit')[0]), 's', 'unit sits beside the big number');
-  const markup = renderToStaticMarkup(tree);
-  assert.ok(!markup.includes('进入起立准备'), 'onboarding detail text is hidden');
-  assert.ok(!markup.includes('缓慢发力'), 'step detail text is hidden in practice');
-  assert.ok(!markup.includes('跳过要点'), 'no skip button once practicing');
-});
-
-test('eye-exercise-shows-eye-prompt', () => {
-  const data = buildData();
-  const markup = render(ui('practice', { session: { id: 'eye_1', elapsedMs: 19 * 1000 } }), data);
-  assert.ok(markup.includes('远眺闭眼'), 'eye mode phase label');
-});
-
-// ═════════════════════════════════════════════════════════════════════════
-// Prototype-faithful vdom structure. The reference prototype
-// (reference-prototype/vibefit_v1_reference.html) is the acceptance
-// baseline: pill L178–190, hub L191–226 + domain cards L1921–1958, card
-// head L229–252, media L284–337, onboarding L345–393, HUD L397–440.
-// ═════════════════════════════════════════════════════════════════════════
-
-const session = (id, elapsedMs) => ({ id, elapsedMs });
-
-test('pill-has-teal-dot-title-and-badge', () => {
-  const data = buildData();
-  const pill = nodesWithClass(vdom(ui('pill'), data), 'vibefit-pill')[0];
-  assert.equal(pill.type, 'button');
-  assert.deepEqual(
-    pill.props.children.map((child) => child.props.className),
-    ['vibefit-pill-dot', 'vibefit-pill-title', 'vibefit-pill-badge'],
-    'dot → title → badge, nothing else in the capsule',
-  );
-  assert.equal(textOf(nodesWithClass(pill, 'vibefit-pill-title')[0]), '工位放松');
-  assert.equal(textOf(nodesWithClass(pill, 'vibefit-pill-badge')[0]), '0/5');
-});
-
-test('hub-matches-prototype-head-domain-cards-and-footer', () => {
-  const data = buildData();
-  const tree = vdom(ui('hub', { completedDomains: ['waist', 'leg'] }), data);
-  // head: title + today pill + two-state subtitle + speaker + close
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-hub-title')[0]), '五大久坐痛点放松');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-hub-progress')[0]), '今日 2/5');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-hub-subtitle')[0]), '点选任意痛点立即跟练 · 完整做完才计入今日达成');
-  assert.equal(nodesWithClass(tree, 'vibefit-mute').length, 1, 'hub header carries the speaker button');
-  assert.equal(nodesWithClass(tree, 'vibefit-close').length, 1, 'hub header carries the close button');
-  const done = vdom(ui('hub', { completedDomains: ALL }), data);
-  assert.equal(textOf(nodesWithClass(done, 'vibefit-hub-progress')[0]), '今日 5/5');
-  assert.equal(textOf(nodesWithClass(done, 'vibefit-hub-subtitle')[0]), '今日目标已全部达成 · 仍可点击任意部位自由加练');
-  assert.equal(nodesWithClass(done, 'vibefit-random')[0].props.disabled, true, 'random pick is disabled once everything is done');
-
-  // domain cards: name + sub + status pill + 2-col move buttons with posture line
-  const cards = nodesWithClass(tree, 'vibefit-domain');
-  assert.equal(cards.length, 5);
-  assert.deepEqual(cards.map((card) => card.props['data-done']), ['true', 'false', 'false', 'true', 'false']);
-  const [waist, shoulder] = cards;
-  assert.equal(textOf(nodesWithClass(waist, 'vibefit-domain-name')[0]), '腰酸');
-  assert.equal(textOf(nodesWithClass(waist, 'vibefit-domain-sub')[0]), '腰椎与侧腰减压');
-  assert.equal(textOf(nodesWithClass(waist, 'vibefit-domain-status')[0]), '✓ 今日已完成');
-  assert.equal(nodesWithClass(waist, 'vibefit-domain-status')[0].props['data-done'], 'true');
-  assert.equal(textOf(nodesWithClass(shoulder, 'vibefit-domain-status')[0]), '待放松');
-  assert.equal(nodesWithClass(shoulder, 'vibefit-domain-status')[0].props['data-done'], 'false');
-  const moves = nodesWithClass(waist, 'vibefit-move');
-  assert.equal(moves.length, 2);
-  assert.equal(nodesWithClass(tree, 'vibefit-move').length, 10, '5 domains × 2 moves');
-  assert.equal(moves[0].type, 'button');
-  assert.equal(moves[0].props['data-vibefit-move'], 'waist_1');
-  assert.equal(textOf(nodesWithClass(moves[0], 'vibefit-move-name')[0]), '站立交扣上举侧腰拉伸');
-  assert.equal(textOf(nodesWithClass(moves[0], 'vibefit-move-posture')[0]), '推椅站立');
-  const calls = [];
-  const wired = vdom(ui('hub'), data, { onStart: (id) => calls.push(id), onRandomStart: () => calls.push('random') });
-  nodesWithClass(wired, 'vibefit-move')[4].props.onClick();
-  nodesWithClass(wired, 'vibefit-random')[0].props.onClick();
-  assert.deepEqual(calls, ['finger_1', 'random'], 'move buttons and the random button route to their handlers');
-
-  // footer: local-storage note + random pick
-  assert.equal(nodesWithClass(tree, 'vibefit-hub-note').length, 1);
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-random')[0]), '随机抽一节跟练');
-});
-
-test('practice-card-head-shows-domain-title-posture-mute-close', () => {
-  const data = buildData();
-  for (const elapsedMs of [0, 20_000]) {
-    // onboarding and HUD share the same card head
-    const tree = vdom(ui('practice', { session: session('waist_1', elapsedMs), isMuted: true }), data);
-    assert.equal(textOf(nodesWithClass(tree, 'vibefit-domain-tag')[0]), '腰酸');
-    assert.equal(textOf(nodesWithClass(tree, 'vibefit-exercise-title')[0]), '站立交扣上举侧腰拉伸');
-    assert.equal(textOf(nodesWithClass(tree, 'vibefit-posture-badge')[0]), '推椅站立');
-    const [mute] = nodesWithClass(tree, 'vibefit-mute');
-    assert.equal(nodesWithClass(tree, 'vibefit-mute').length, 1, 'the speaker lives in the card head');
-    assert.equal(mute.props['data-muted'], 'true');
-    assert.equal(mute.props.title, '取消静音', 'title names the action the click performs');
-    assert.equal(nodesWithClass(tree, 'vibefit-close').length, 1, 'the close lives in the card head');
-    const hud = nodesWithClass(tree, 'vibefit-practice')[0];
-    if (hud) {
-      assert.equal(nodesWithClass(hud, 'vibefit-mute').length, 0, 'no speaker inside the HUD row');
-      assert.equal(nodesWithClass(hud, 'vibefit-close').length, 0, 'no close inside the HUD row');
-    }
-  }
-  const unmuted = vdom(ui('practice', { session: session('waist_1', 0), isMuted: false }), data);
-  assert.equal(nodesWithClass(unmuted, 'vibefit-mute')[0].props['data-muted'], 'false');
-  assert.equal(nodesWithClass(unmuted, 'vibefit-mute')[0].props.title, '静音');
-  // head sits above the media area
-  const tree = vdom(ui('practice', { session: session('waist_1', 20_000) }), data);
-  const order = tree.props.children.map((child) => child.props.className.split(' ')[0]);
-  assert.deepEqual(order, ['vibefit-card-head', 'vibefit-media', 'vibefit-practice'], 'head → media → HUD');
-});
-
-test('onboarding-has-step-progress-bars-and-mute-hint', () => {
-  const data = buildData();
-  // fixture timeline: step2At 7, step3At 14, onboardingSec 19 (prototype L1984–1997)
-  const fills = (elapsedMs) =>
-    nodesWithClass(vdom(ui('practice', { session: session('waist_1', elapsedMs) }), data), 'vibefit-step-fill').map(
-      (node) => node.props.style.width,
-    );
-  assert.deepEqual(fills(0), ['0.0%', '0.0%', '0.0%']);
-  assert.deepEqual(fills(3500), ['50.0%', '0.0%', '0.0%']);
-  assert.deepEqual(fills(10_500), ['100.0%', '50.0%', '0.0%']);
-  assert.deepEqual(fills(16_500), ['100.0%', '100.0%', '50.0%']);
-
-  const tree = vdom(ui('practice', { session: session('waist_1', 10_500), isMuted: true }), data);
-  assert.deepEqual(nodesWithClass(tree, 'vibefit-step').map((node) => node.props['data-active']), ['false', 'true', 'false']);
-  assert.deepEqual(nodesWithClass(tree, 'vibefit-step-label').map(textOf), ['1. 准备姿态', '2. 发力感受', '3. 避坑红线']);
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-step-tag')[0]), '2 / 3 · 发力与酸胀点');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-step-mute-hint')[0]), '默认静音 · 点右上角喇叭听女声讲解');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-skip-hint')[0]), '9s 后收起提示进入纯净跟练');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-skip')[0]), '跳过要点，直接开始 →');
-  assert.equal(nodesWithClass(tree, 'vibefit-media')[0].props['data-phase'], 'onboarding');
-  assert.equal(nodesWithClass(tree, 'vibefit-practice').length, 0, 'no HUD during onboarding');
-  const unmuted = vdom(ui('practice', { session: session('waist_1', 0), isMuted: false }), data);
-  assert.equal(textOf(nodesWithClass(unmuted, 'vibefit-step-mute-hint')[0]), '真人女声同步讲解中');
-  assert.equal(textOf(nodesWithClass(unmuted, 'vibefit-skip-hint')[0]), '19s 后收起提示进入纯净跟练');
-});
-
-test('practice-hud-has-rep-badge-and-progress-bar', () => {
-  const data = buildData();
-  // waist_1: hold, 2 reps of 15.2s; onboarding 19s → t=20 is 1s into rep 1 (move)
-  const tree = vdom(ui('practice', { session: session('waist_1', 20_000) }), data);
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown')[0]), '30');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown-unit')[0]), 's');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-phase-label')[0]), '慢慢到位');
-  assert.equal(nodesWithClass(tree, 'vibefit-phase-label')[0].props['data-kind'], 'move');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-rep-badge')[0]), '第 1 / 2 组');
-  assert.equal(nodesWithClass(tree, 'vibefit-progress-fill')[0].props.style.width, '3.2%', '(20 − 19) / (50 − 19)');
-  assert.equal(nodesWithClass(tree, 'vibefit-media')[0].props['data-phase'], 'practice');
-  assert.equal(nodesWithClass(tree, 'vibefit-help').length, 1, 'peek button');
-  assert.equal(nodesWithClass(tree, 'vibefit-help')[0].props['data-open'], 'false');
-  assert.equal(nodesWithClass(tree, 'vibefit-peek').length, 0, 'peek popover closed by default');
-  assert.equal(nodesWithClass(tree, 'vibefit-onboarding').length, 0, 'no onboarding panel while practicing');
-
-  // t=36 → practiceT 17 → rep 2 (17 ≥ 15.2), 1.8s in → move, switch side
-  const rep2 = vdom(ui('practice', { session: session('waist_1', 36_000) }), data);
-  assert.equal(textOf(nodesWithClass(rep2, 'vibefit-rep-badge')[0]), '第 2 / 2 组');
-  assert.equal(textOf(nodesWithClass(rep2, 'vibefit-phase-label')[0]), '换边到位');
-  // t=25 → practiceT 6 → hold phase, teal solid pill
-  const hold = vdom(ui('practice', { session: session('waist_1', 25_000) }), data);
-  assert.equal(nodesWithClass(hold, 'vibefit-phase-label')[0].props['data-kind'], 'hold');
-  assert.equal(textOf(nodesWithClass(hold, 'vibefit-countdown')[0]), '25');
-  // past the end the bar is clamped full and the countdown floors at 00
-  const late = vdom(ui('practice', { session: session('waist_1', 80_000) }), data);
-  assert.equal(nodesWithClass(late, 'vibefit-progress-fill')[0].props.style.width, '100.0%');
-  assert.equal(textOf(nodesWithClass(late, 'vibefit-countdown')[0]), '00');
-  // eye: single rep → the immersing label instead of a rep counter
-  const eye = vdom(ui('practice', { session: session('eye_1', 30_000) }), data);
-  assert.equal(textOf(nodesWithClass(eye, 'vibefit-rep-badge')[0]), '沉浸放松中');
-  assert.equal(nodesWithClass(eye, 'vibefit-phase-label')[0].props['data-kind'], 'hold');
-});
-
-test('peek-popover-lists-the-three-steps-when-open', () => {
-  const data = buildData();
-  const calls = [];
-  const tree = vdom(ui('practice', { session: session('waist_1', 20_000) }), data, { onTogglePeek: () => calls.push('toggle') }, { peekOpen: true });
-  const [peek] = nodesWithClass(tree, 'vibefit-peek');
-  assert.ok(peek, 'popover rendered inside the media area');
-  assert.equal(nodesWithClass(nodesWithClass(tree, 'vibefit-media')[0], 'vibefit-peek').length, 1);
-  assert.equal(textOf(nodesWithClass(peek, 'vibefit-peek-title')[0]), '动作要点速览');
-  assert.deepEqual(nodesWithClass(peek, 'vibefit-peek-tag').map(textOf), ['1 / 3 · 起立准备', '2 / 3 · 发力与酸胀点', '3 / 3 · 避坑红线']);
-  assert.deepEqual(nodesWithClass(peek, 'vibefit-peek-item').map(textOf), ['起立准备：站直延展脊柱', '呼气侧弯：找到发力酸胀点', '保持躯干稳定别屏息']);
-  assert.equal(nodesWithClass(peek, 'vibefit-peek-detail').length, 0, 'popover lists titles only (prototype L1612)');
-  nodesWithClass(peek, 'vibefit-peek-close')[0].props.onClick();
-  nodesWithClass(tree, 'vibefit-help')[0].props.onClick();
-  assert.deepEqual(calls, ['toggle', 'toggle'], 'close link and ? button both toggle');
-  assert.equal(nodesWithClass(tree, 'vibefit-help')[0].props['data-open'], 'true');
-  // never during onboarding, even with a stale open flag
-  assert.equal(nodesWithClass(vdom(ui('practice', { session: session('waist_1', 1000) }), data, {}, { peekOpen: true }), 'vibefit-peek').length, 0);
-});
-
-test('media-area-mirrors-gif-load-state-and-eye-stage', () => {
-  const data = buildData();
-  const practice = (view, handlers = {}, id = 'waist_1') =>
-    vdom(ui('practice', { session: session(id, 20_000) }), data, handlers, view);
-  // default = loading: spinner + hint, no <img> yet
-  const loading = practice({});
-  assert.equal(nodesWithClass(loading, 'vibefit-media')[0].props['data-visual'], 'loading');
-  assert.equal(nodesWithClass(loading, 'vibefit-spinner').length, 1);
-  assert.equal(textOf(nodesWithClass(loading, 'vibefit-media-hint')[0]), '正在加载连续动作示范...');
-  assert.equal(nodesWithClass(loading, 'vibefit-gif')[0].props['data-pending'], 'true', 'the <img> is mounted (so it loads) but hidden until onLoad');
-  // ready: the gif itself, load/error callbacks report the gif id
-  const events = [];
-  const ready = practice({ gifStatus: 'ready' }, { onGifLoad: (id) => events.push(['load', id]), onGifError: (id) => events.push(['error', id]) });
-  const img = nodesWithClass(ready, 'vibefit-gif')[0];
-  assert.equal(nodesWithClass(ready, 'vibefit-media')[0].props['data-visual'], 'gif');
-  assert.equal(img.props.src, 'vibefit-assets/gif/waist_1.gif');
-  assert.equal(nodesWithClass(ready, 'vibefit-spinner').length, 0);
-  img.props.onLoad();
-  img.props.onError();
-  assert.deepEqual(events, [['load', 'waist_1'], ['error', 'waist_1']]);
-  // error: breathing-ring fallback carrying the prototype's degraded copy
-  const error = practice({ gifStatus: 'error' });
-  assert.equal(nodesWithClass(error, 'vibefit-media')[0].props['data-visual'], 'fallback');
-  assert.equal(nodesWithClass(error, 'vibefit-gif').length, 0);
-  assert.equal(nodesWithClass(error, 'vibefit-spinner').length, 0);
-  assert.equal(nodesWithClass(error, 'vibefit-halo').length, 2, 'double halo');
-  assert.equal(textOf(nodesWithClass(error, 'vibefit-breathing-text')[0]), '外网动作库连接受限，请跟随语音与要点完成本节放松');
-  // eye pose: gradient stage, halos, eye icon and the eyePrompt (gif state irrelevant)
-  const eye = practice({ gifStatus: 'error' }, {}, 'eye_1');
-  assert.equal(nodesWithClass(eye, 'vibefit-media')[0].props['data-visual'], 'eye');
-  assert.equal(nodesWithClass(eye, 'vibefit-halo').length, 2);
-  assert.equal(nodesWithClass(eye, 'vibefit-eye-icon').length, 1);
-  assert.equal(nodesWithClass(eye, 'vibefit-gif').length, 0);
-  assert.equal(textOf(nodesWithClass(eye, 'vibefit-breathing-text')[0]), '请把视线移向 6 米外 · 慢速完全眨眼');
-  // the hidden <audio> rides along in every practice media area
-  assert.equal(nodesWithClass(eye, 'vibefit-audio').length, 1);
-});
-
-test('celebrating-overlays-the-media-with-check-and-progress', () => {
-  const data = buildData();
-  const tree = vdom(ui('celebrating', { session: session('waist_1', 50_000), completedDomains: ['waist'] }), data);
-  assert.equal(tree.props['data-view'], 'celebrating');
-  const media = nodesWithClass(tree, 'vibefit-media')[0];
-  assert.equal(media.props['data-phase'], 'practice', 'keeps the tall practice stage');
-  const [overlay] = nodesWithClass(media, 'vibefit-celebrating');
-  assert.ok(overlay, 'completion overlay covers the media area, not the whole card');
-  assert.equal(nodesWithClass(overlay, 'vibefit-celebrate-icon').length, 1, 'teal check disc');
-  assert.equal(textOf(nodesWithClass(overlay, 'vibefit-celebrate-text')[0]), '「腰酸」今日放松已完成');
-  assert.equal(textOf(nodesWithClass(overlay, 'vibefit-celebrate-sub')[0]), '今日保养进度 1 / 5 · 即将自动关闭');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-domain-tag')[0]), '腰酸', 'card head still shows the finished exercise');
-  assert.equal(textOf(nodesWithClass(tree, 'vibefit-countdown')[0]), '00');
-  assert.equal(nodesWithClass(tree, 'vibefit-progress-fill')[0].props.style.width, '100.0%');
-  assert.equal(nodesWithClass(tree, 'vibefit-help')[0].props['data-open'], 'false', 'the ? button stays (baseline proto-6), popover closed');
-  assert.equal(nodesWithClass(tree, 'vibefit-peek').length, 0, 'no popover on the done card');
-  const all = vdom(ui('celebrating', { session: session('waist_1', 50_000), completedDomains: ALL }), data);
-  assert.equal(textOf(nodesWithClass(all, 'vibefit-celebrate-sub')[0]), '今日 5/5 全部达成 · 当天后续不再自动弹窗');
-});
-
-// ═════════════════════════════════════════════════════════════════════════
-// Stylesheet: the overlay's CSS ships inside client.js as `STYLE_TEXT` and
-// `apply` injects it through `injectStyles`. These tests are the regression
-// net for the "overlay renders with browser default styles" defect: every
-// class the vdom can emit must have a selector, no rule may leak into host
-// globals, the overlay must be pinned bottom-right with pointer events
-// restored, and the prototype's visual spec must be ported verbatim.
-// ═════════════════════════════════════════════════════════════════════════
-
-const { STYLE_TEXT, injectStyles } = loadClient();
-
-// Walk a React element tree and collect every className token.
-function collectClassNames(node, out = new Set()) {
-  if (node === null || node === undefined) return out;
+// Give every ref in a flattened tree a fake node; returns them in tree order.
+// Faithful to React's commit: a ref callback with a stable identity keeps
+// the SAME element across re-renders (it is attached once), and the
+// element's data-* / aria-* props are its attributes.
+function attachRefs(node, out = [], nodes = new Map()) {
+  if (node === null || node === undefined || typeof node !== 'object') return out;
   if (Array.isArray(node)) {
-    for (const child of node) collectClassNames(child, out);
+    for (const child of node) attachRefs(child, out, nodes);
     return out;
   }
-  if (typeof node !== 'object') return out; // text / number
   const props = node.props;
   if (props && typeof props === 'object') {
-    if (typeof props.className === 'string') {
-      for (const token of props.className.split(/\s+/)) if (token) out.add(token);
+    if (typeof props.ref === 'function') {
+      let target = nodes.get(props.ref);
+      if (!target) {
+        target = fakeNode(node.type);
+        nodes.set(props.ref, target);
+      }
+      target.className = props.className || '';
+      for (const [name, value] of Object.entries(props)) {
+        if ((name.startsWith('data-') || name.startsWith('aria-')) && value !== undefined && value !== null) {
+          target.setAttribute(name, value);
+        }
+      }
+      props.ref(target);
+      out.push(target);
     }
-    collectClassNames(props.children, out);
+    attachRefs(props.children, out, nodes);
   }
   return out;
 }
 
-// Every element in the tree whose className list contains `name`.
+// ── the browser stand-ins ──
+
+// 30 synthetic GIF frames modelling a single-rep stretch loop: neutral
+// 0..5 | motion 5→15 | hold at the peak 15..20 | return 20→28 | neutral 28..29.
+// Every pixel carries the frame's brightness in all four channels.
+const FRAME_COUNT = 30;
+function frameBrightness(i) {
+  if (i <= 5) return 10;
+  if (i <= 15) return Math.round(10 + (190 * (i - 5)) / 10);
+  if (i <= 20) return 200;
+  if (i <= 28) return Math.round(200 - (190 * (i - 20)) / 8);
+  return 10;
+}
+const SYNTH_FRAMES = Array.from({ length: FRAME_COUNT }, (_, i) => ({
+  index: i,
+  pixels: new Uint8ClampedArray(32 * 32 * 4).fill(frameBrightness(i)),
+}));
+const GIF_BYTES = new Uint8Array([71, 73, 70, 89, 97, 1, 2, 3]); // "GIF89a" + a tail
+
+class FakeImageDecoder {
+  constructor(init, log) {
+    this.log = log;
+    this.tracks = { selectedTrack: { frameCount: init.frameCount ?? FRAME_COUNT } };
+    log.decoderInit = { type: init.type, bytes: init.data.byteLength };
+  }
+  async decode({ frameIndex }) {
+    this.log.decodes.push(frameIndex);
+    if (frameIndex >= FRAME_COUNT) {
+      throw new RangeError(`The frameIndex provided (${frameIndex}) is outside the range`);
+    }
+    const log = this.log;
+    return {
+      image: {
+        index: frameIndex,
+        displayWidth: 32,
+        displayHeight: 32,
+        closed: false,
+        close() {
+          this.closed = true;
+          log.closes.push(frameIndex);
+        },
+      },
+    };
+  }
+}
+
+// A DOMParser double: the parsed document answers `querySelector('svg')`
+// with a fresh fake <svg> element (recorded on the env log) — or with null
+// when asked for a non-SVG document.
+function makeFakeParser(log, { svgRoot = true } = {}) {
+  return class FakeDOMParser {
+    parseFromString(text, type) {
+      const svg = svgRoot ? fakeNode('svg') : null;
+      log.parsed.push({ text, type });
+      if (svg) log.svgEls.push(svg);
+      return { querySelector: (selector) => (svg && selector === 'svg' ? svg : null) };
+    }
+  };
+}
+
+const gifResponse = () => ({ ok: true, status: 200, arrayBuffer: async () => GIF_BYTES.buffer.slice(0) });
+const svgResponse = (text = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 320"></svg>') => ({
+  ok: true,
+  status: 200,
+  text: async () => text,
+});
+
+function makeEnv({
+  decoder = 'fake', // 'fake' | false | a class standing in for ImageDecoder
+  createBitmap = 'fake', // 'fake' | false | async (frame) => bitmap
+  fetchResponses = [],
+  fetchImpl = null,
+  domParser = false, // false | true | 'none' (a document whose root is not <svg>)
+  raf = true,
+} = {}) {
+  const runtime = makeHookRuntime();
+  const log = { decodes: [], closes: [], bitmapCloses: [], fetches: [], rafCancelled: [], parsed: [], svgEls: [] };
+  const rafQueue = [];
+  let rafId = 0;
+  const globals = {
+    document: { createElement: (tag) => fakeNode(tag) },
+  };
+  if (raf) {
+    globals.requestAnimationFrame = (cb) => {
+      rafQueue.push({ id: ++rafId, cb });
+      return rafId;
+    };
+    globals.cancelAnimationFrame = (id) => {
+      log.rafCancelled.push(id);
+    };
+  }
+  if (decoder === 'fake') globals.ImageDecoder = class {
+    constructor(init) {
+      return new FakeImageDecoder(init, log);
+    }
+  };
+  else if (typeof decoder === 'function') globals.ImageDecoder = class {
+    constructor(init) {
+      return new decoder(init, log);
+    }
+  };
+  if (createBitmap === 'fake') {
+    globals.createImageBitmap = async (frame) => ({
+      index: frame.index,
+      width: frame.displayWidth,
+      height: frame.displayHeight,
+      pixels: SYNTH_FRAMES[frame.index]?.pixels ?? new Uint8ClampedArray(32 * 32 * 4),
+      closed: false,
+      close() {
+        this.closed = true;
+        log.bitmapCloses.push(this.index);
+      },
+    });
+  } else if (typeof createBitmap === 'function') {
+    globals.createImageBitmap = (frame) => createBitmap(frame, log);
+  }
+  globals.fetch = async (url) => {
+    log.fetches.push(url);
+    if (fetchImpl) return fetchImpl(url);
+    const next = fetchResponses.shift();
+    if (next instanceof Error) throw next;
+    return next ?? { ok: false, status: 404 };
+  };
+  if (domParser) globals.DOMParser = makeFakeParser(log, { svgRoot: domParser !== 'none' });
+  const client = loadClient(undefined, {
+    globals,
+    require: (name) => (name === 'react' ? runtime.React : reactRequire(name)),
+  });
+  const env = {
+    client,
+    runtime,
+    log,
+    nodes: [],
+    // ref callback → its fake element, for the env's whole life: a stable
+    // callback keeps one element across renders, exactly like React
+    refNodes: new Map(),
+    // Render a snapshot through `client` (the env's by default): function
+    // components expanded, refs attached to fake nodes, effects run.
+    render(state, view = {}, handlers = {}, subject = client) {
+      const data = state.data;
+      return runtime.render(
+        () => flatten(subject.renderVibeFit(h, state, data, undefined, handlers, view)),
+        (tree) => {
+          env.nodes = [];
+          attachRefs(tree, env.nodes, env.refNodes);
+        },
+      );
+    },
+    async settle() {
+      for (let i = 0; i < 8; i++) await new Promise((resolve) => setImmediate(resolve));
+    },
+    stepFrames(count = 1) {
+      for (let i = 0; i < count; i++) {
+        const due = rafQueue.splice(0);
+        for (const entry of due) entry.cb();
+      }
+    },
+    nodeByClass: (cls) => env.nodes.find((node) => node.className.split(/\s+/).includes(cls)),
+  };
+  return env;
+}
+
+// A structural tree of a snapshot under the no-decoder client: function
+// components expanded through the env's hook runtime (a different env, or a
+// client, may be passed explicitly), refs attached so nothing trips on null.
+const plainEnv = makeEnv({ decoder: false });
+function tree(state, view = {}, handlers = {}, env = plainEnv, subject = env.client) {
+  return env.render(state, view, handlers, subject);
+}
+
+// ── tree + markup helpers ──
+
 function nodesWithClass(node, name, out = []) {
   if (node === null || node === undefined) return out;
   if (Array.isArray(node)) {
@@ -416,13 +408,903 @@ function nodesWithClass(node, name, out = []) {
   nodesWithClass(node.props?.children, name, out);
   return out;
 }
-
 const textOf = (node) => {
   if (node === null || node === undefined) return '';
   if (Array.isArray(node)) return node.map(textOf).join('');
   if (typeof node !== 'object') return String(node);
   return textOf(node.props?.children);
 };
+const textOfClass = (tree_, name) => textOf(nodesWithClass(tree_, name)[0]);
+
+// Elements of a markup string carrying `class="… name …"` as
+// [{tag, attrs, inner}] in document order (React's static markup is
+// well-formed; a tag stack handles the nesting).
+function markupEls(html, name) {
+  const out = [];
+  const stack = [];
+  const tagRe = /<(\/?)([a-zA-Z0-9]+)((?:\s+[^<>]*?)?)>/g;
+  let match;
+  const matches = (attrs) => (attrs.class || '').split(/\s+/).includes(name);
+  while ((match = tagRe.exec(html))) {
+    const closing = match[1] === '/';
+    const tag = match[2];
+    const attrText = match[3];
+    if (closing) {
+      const open = stack.pop();
+      if (open && open.tag === tag && matches(open.attrs)) {
+        out.push({ tag, attrs: open.attrs, inner: html.slice(open.contentStart, match.index) });
+      }
+      continue;
+    }
+    const attrs = {};
+    for (const attribute of attrText.matchAll(/([\w:-]+)="([^"]*)"/g)) attrs[attribute[1]] = attribute[2];
+    if (attrText.endsWith('/')) {
+      if (matches(attrs)) out.push({ tag, attrs, inner: '' });
+      continue;
+    }
+    stack.push({ tag, attrs, contentStart: match.index + match[0].length });
+  }
+  return out;
+}
+const stripTags = (html) => html.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+
+// ═════════════════════════════════════════════════════════════════════════
+// pill + hub (transitional flat list: the hub's final layout and copy are Task 4's)
+// ═════════════════════════════════════════════════════════════════════════
+
+test('pill-shows-today-progress-from-the-completion-log', () => {
+  const idle = markup(ui('pill'));
+  assert.ok(idle.includes('工位放松'), 'idle pill label is the default');
+  assert.ok(idle.includes('0/9'), "0 of the day's budget (Σ dailyMax = 9)");
+
+  const partial = markup(ui('pill', { completedByTier: tiers(['walk_break', 'gaze_blink'], ['chin_tuck']) }));
+  assert.ok(partial.includes('3/9'), 'every log entry counts (light re-dos included, R18)');
+
+  const reDone = markup(ui('pill', { completedByTier: tiers(['walk_break', 'walk_break', 'gaze_blink', 'gaze_blink']) }));
+  assert.ok(reDone.includes('4/9'), 'a repeated light break is one more entry');
+
+  const done = markup(ui('pill', { completedByTier: FULL }));
+  assert.ok(done.includes('今日已放松'), 'the budget spent → done pill');
+  assert.ok(done.includes('9/9'));
+  // the policy's dailyTargetTotal is the denominator when it carries one
+  const custom = { ...LIB, policy: { ...LIB.policy, quotas: { ...LIB.policy.quotas, dailyTargetTotal: 12 } } };
+  const customHtml = markup(ui('pill', { data: custom }));
+  assert.ok(customHtml.includes('0/12'));
+});
+
+test('hub-lists-every-move-in-tier-order-on-the-v2-log', () => {
+  // the shipped library: 11 moves in data.tiers order (light first)
+  const order = [...LIB.tiers.light, ...LIB.tiers.medium, ...LIB.tiers.heavy];
+  assert.equal(order.length, 11);
+  const doneIds = ['walk_break', 'chin_tuck', 'breath_reset'];
+  const html = markup(ui('hub', { completedByTier: tiers(['walk_break'], ['chin_tuck', 'breath_reset']) }));
+  // head: title + today pill + two-state subtitle + speaker + close
+  assert.ok(html.includes('五大久坐痛点放松'));
+  assert.ok(html.includes('今日 3/9'), 'the head counts the v2 completion log');
+  assert.equal((html.match(/class="vibefit-mute"/g) ?? []).length, 1, 'hub header carries the speaker button');
+  assert.equal((html.match(/class="vibefit-close"/g) ?? []).length, 1, 'hub header carries the close button');
+  assert.ok(html.includes('点选任意痛点立即跟练'), 'subtitle while something is left');
+
+  const done = markup(ui('hub', { completedByTier: FULL }));
+  assert.ok(done.includes('今日 9/9'));
+  assert.ok(done.includes('今日目标已全部达成'), 'all-done subtitle');
+  assert.equal(markupEls(done, 'vibefit-random')[0].attrs.disabled, '', 'random pick is disabled once the budget is spent');
+  assert.equal(markupEls(html, 'vibefit-random')[0].attrs.disabled, undefined, 'enabled while something is left');
+
+  // one flat grid in data.tiers order: every move as zhName + postureLabel, a ✓ once it is in today's log
+  const moves = markupEls(html, 'vibefit-move');
+  assert.equal(moves.length, 11, 'every move of the library');
+  assert.deepEqual(moves.map((move) => move.attrs['data-vibefit-move']), order, 'data.tiers order, light first');
+  assert.deepEqual(
+    moves.map((move) => move.attrs['data-done']),
+    order.map((id) => (doneIds.includes(id) ? 'true' : 'false')),
+    'done follows completedByTier, whatever the tier',
+  );
+  assert.equal(markupEls(html, 'vibefit-move-done').length, 3, 'a ✓ per move in the log');
+  assert.ok(moves[4].inner.includes('膈肌呼吸') && moves[4].inner.includes('坐姿'), 'move name + posture line (postureLabel)');
+  assert.ok(moves[6].inner.includes('站立颈侧拉伸') && !moves[6].inner.includes('vibefit-move-done'), 'a move not done today carries no ✓');
+  // nothing names a tier — not the words, not the ids (AC-v2-6)
+  assert.ok(!/轻度|中度|重度|light|medium|heavy/i.test(html), 'no tier word anywhere in the hub');
+  assert.equal(markupEls(html, 'vibefit-domain-tag').length + markupEls(html, 'vibefit-domain').length, 0, 'no pain-domain pill or card in v2');
+  assert.ok(html.includes('随机抽一节跟练') && html.includes('vibefit-hub-note'), 'footer note + random pick');
+  // the clicks route to the handlers
+  const calls = [];
+  const wired = tree(ui('hub'), {}, { onStart: (id) => calls.push(id), onRandomStart: () => calls.push('random') });
+  nodesWithClass(wired, 'vibefit-move')[6].props.onClick();
+  nodesWithClass(wired, 'vibefit-random')[0].props.onClick();
+  assert.deepEqual(calls, [order[6], 'random']);
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// practice card: phase label / set badge follow phases[]
+// ═════════════════════════════════════════════════════════════════════════
+
+test('phase-label-follows-phases', () => {
+  const label = (id, tSec) => markupEls(markup(practice(id, tSec)), 'vibefit-phase-label')[0];
+  const neck = byId('neck_side_stretch');
+  const [move, hold, relax, rest] = neck.phases;
+  // the stretch cycle: move → hold → relax → rest, switching exactly at startSec
+  assert.equal(label('neck_side_stretch', 23).inner, '慢慢到位');
+  assert.equal(label('neck_side_stretch', 23).attrs['data-kind'], 'move');
+  assert.equal(label('neck_side_stretch', hold.startSec).inner, '定格保持', 'at startSec the new label is up');
+  assert.equal(label('neck_side_stretch', hold.startSec - 0.001).inner, '慢慢到位', 'one tick before it is still the old one');
+  assert.equal(label('neck_side_stretch', 35).attrs['data-kind'], 'hold');
+  assert.equal(label('neck_side_stretch', relax.startSec + 0.5).inner, '慢慢回正');
+  assert.equal(label('neck_side_stretch', rest.startSec + 0.5).inner, '休息');
+  assert.equal(label('neck_side_stretch', 60).inner, '定格保持', 'second set holds too');
+  // the whole vocabulary, read off the shipped phases
+  assert.equal(label('chin_tuck', 30).inner, '收');
+  assert.equal(label('chin_tuck', 28.1).inner, '放', 'isometric relax releases');
+  assert.equal(label('calf_raise', 20.2).inner, '抬');
+  assert.equal(label('calf_raise', 22.2).inner, '落');
+  assert.equal(label('breath_reset', 23.8).inner, '吸');
+  assert.equal(label('breath_reset', 28.8).inner, '呼');
+  assert.equal(label('walk_break', 30).inner, '走动');
+  assert.equal(label('gaze_blink', 30).inner, '远眺眨眼');
+  assert.equal(label('palm_warm', 20).inner, '搓手');
+  assert.equal(label('palm_warm', 40).inner, '温敷');
+  // done: the practice is over
+  const done = label('neck_side_stretch', 78);
+  assert.equal(done.inner, '完成');
+  assert.equal(done.attrs['data-kind'], 'done');
+  assert.equal(markupEls(markup(celebrating('neck_side_stretch')), 'vibefit-phase-label')[0].inner, '完成');
+  // no English ever reaches the label (the whole library, every phase)
+  for (const ex of LIB.exercises) {
+    for (const phase of ex.phases) {
+      const el = label(ex.id, (phase.startSec + phase.endSec) / 2);
+      assert.ok(!/[A-Za-z]/.test(el.inner), `${ex.id} ${phase.kind} → "${el.inner}"`);
+    }
+  }
+});
+
+test('set-badge-shows-side-and-set-then-reps-and-cycles', () => {
+  const badge = (id, tSec) => markupEls(markup(practice(id, tSec)), 'vibefit-rep-badge')[0].inner;
+  assert.equal(badge('neck_side_stretch', 23), '右 · 1/2');
+  assert.equal(badge('neck_side_stretch', 60), '左 · 2/2');
+  assert.equal(badge('upper_back_stretch', 50), '第 2 / 3 组', 'sets without a side');
+  assert.equal(badge('chin_tuck', 30), '第 2 / 10 次');
+  assert.equal(badge('calf_raise', 24.2), '第 2 / 15 次');
+  assert.equal(badge('breath_reset', 28), '第 1 / 6 轮');
+  assert.equal(badge('walk_break', 30), '沉浸放松中', 'single continuous phase');
+  assert.equal(badge('gaze_blink', 30), '沉浸放松中');
+});
+
+test('practice-card-head-shows-title-posture-mute-close', () => {
+  for (const tSec of [0, 35]) {
+    const html = markup(practice('neck_side_stretch', tSec, { isMuted: true }));
+    assert.ok(html.includes('站立颈侧拉伸'), 'exercise title');
+    assert.equal(markupEls(html, 'vibefit-posture-badge')[0].inner, '站立', 'posture badge shows postureLabel');
+    assert.equal(markupEls(html, 'vibefit-domain-tag').length, 0, 'no pain-domain pill in v2');
+    const mute = markupEls(html, 'vibefit-mute');
+    assert.equal(mute.length, 1, 'the speaker lives in the card head');
+    assert.equal(mute[0].attrs['data-muted'], 'true');
+    assert.equal(mute[0].attrs.title, '取消静音');
+    assert.equal(markupEls(html, 'vibefit-close').length, 1, 'the close lives in the card head');
+    const hud = markupEls(html, 'vibefit-practice')[0];
+    if (hud) assert.ok(!hud.inner.includes('vibefit-mute') && !hud.inner.includes('vibefit-close'), 'no speaker/close inside the HUD row');
+  }
+  const unmuted = markup(practice('neck_side_stretch', 0, { isMuted: false }));
+  assert.equal(markupEls(unmuted, 'vibefit-mute')[0].attrs['data-muted'], 'false');
+  assert.equal(markupEls(unmuted, 'vibefit-mute')[0].attrs.title, '静音');
+  // order: head → media → HUD
+  const html = markup(practice('neck_side_stretch', 35));
+  assert.ok(html.indexOf('vibefit-card-head') < html.indexOf('class="vibefit-media"'));
+  assert.ok(html.indexOf('class="vibefit-media"') < html.indexOf('class="vibefit-practice"'));
+  assert.equal(markupEls(html, 'vibefit-card-head-text')[0].inner, '<h3 class="vibefit-exercise-title" title="站立颈侧拉伸">站立颈侧拉伸</h3><span class="vibefit-posture-badge">站立</span>');
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// onboarding: intro cards switch at cardSwitchAtSec, contraindication
+// ═════════════════════════════════════════════════════════════════════════
+
+test('intro-card-switches-at-card-switch-at', () => {
+  const neck = byId('neck_side_stretch');
+  const [c1, c2, c3] = neck.introCues;
+  const cardText = (tSec) => stripTags(markupEls(markup(practice('neck_side_stretch', tSec)), 'vibefit-step-text')[0].inner);
+  assert.equal(cardText(0), c1.text, 'the first card is up from t=0');
+  assert.equal(cardText(c2.cardSwitchAtSec - 0.001), c1.text, 'one tick before the switch point');
+  assert.equal(cardText(c2.cardSwitchAtSec), c2.text, 'exactly at cardSwitchAtSec the new card is up');
+  assert.equal(cardText(c3.cardSwitchAtSec), c3.text);
+  assert.equal(cardText(neck.timeline.practiceStartSec - 0.01), c3.text, 'the last card until the practice begins');
+
+  // step bars: one per cue, the active one fills across its window
+  const bars = (tSec) => markupEls(markup(practice('neck_side_stretch', tSec)), 'vibefit-step');
+  assert.deepEqual(bars(0).map((bar) => bar.attrs['data-active']), ['true', 'false', 'false']);
+  assert.deepEqual(bars(c2.cardSwitchAtSec).map((bar) => bar.attrs['data-active']), ['false', 'true', 'false']);
+  assert.deepEqual(bars(c3.cardSwitchAtSec).map((bar) => bar.attrs['data-active']), ['false', 'false', 'true']);
+  const fills = (tSec) => bars(tSec).map((bar) => /width:([^;"]+)/.exec(bar.inner)[1]);
+  assert.deepEqual(fills(0), ['0.0%', '0.0%', '0.0%']);
+  assert.deepEqual(fills(c2.cardSwitchAtSec / 2), ['50.0%', '0.0%', '0.0%'], 'card 1 fills across [0, cardSwitchAtSec of card 2)');
+  assert.deepEqual(fills(c2.cardSwitchAtSec), ['100.0%', '0.0%', '0.0%']);
+  assert.deepEqual(fills((c2.cardSwitchAtSec + c3.cardSwitchAtSec) / 2), ['100.0%', '50.0%', '0.0%']);
+  assert.deepEqual(fills(neck.timeline.practiceStartSec - 0.001).slice(0, 2), ['100.0%', '100.0%']);
+  const lastWindow = neck.timeline.practiceStartSec - c3.cardSwitchAtSec;
+  assert.equal(fills(c3.cardSwitchAtSec + lastWindow / 2)[2], '50.0%', 'card 3 fills up to practiceStartSec');
+  assert.equal(fills(neck.timeline.practiceStartSec - 0.001)[2], '100.0%');
+  assert.deepEqual(
+    markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-step-label').map((el) => el.inner),
+    ['第 1 步', '第 2 步', '第 3 步'],
+  );
+  // tag counts the cards, the skip hint counts down to practiceStartSec
+  assert.equal(markupEls(markup(practice('neck_side_stretch', c2.cardSwitchAtSec)), 'vibefit-step-tag')[0].inner, '2 / 3');
+  assert.equal(markupEls(markup(practice('walk_break', 7)), 'vibefit-step-tag')[0].inner, '2 / 2');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 12.8)), 'vibefit-skip-hint')[0].inner, '9s 后收起提示进入纯净跟练', 'ceil(21.79 − 12.8) = 9');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 0)), 'vibefit-skip-hint')[0].inner, '22s 后收起提示进入纯净跟练');
+  assert.equal(markupEls(markup(practice('walk_break', 10.5)), 'vibefit-skip-hint')[0].inner, '2s 后收起提示进入纯净跟练', 'ceil(11.93 − 10.5)');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 21.7)), 'vibefit-skip-hint')[0].inner, '1s 后收起提示进入纯净跟练', 'never 0s');
+  // two cards only → two bars
+  assert.equal(markupEls(markup(practice('walk_break', 3)), 'vibefit-step').length, 2);
+  // mute hint follows the record
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 3, { isMuted: false })), 'vibefit-step-mute-hint')[0].inner, '真人女声同步讲解中');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-step-mute-hint')[0].inner, '默认静音 · 点右上角喇叭听女声讲解');
+  // the practice begins → no onboarding panel, no skip button
+  const live = markup(practice('neck_side_stretch', neck.timeline.practiceStartSec));
+  assert.equal(markupEls(live, 'vibefit-onboarding').length, 0);
+  assert.ok(!live.includes('跳过要点'));
+  assert.ok(!live.includes(c3.text), 'intro text is gone once practicing');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-media')[0].attrs['data-phase'], 'onboarding', 'short stage');
+  assert.equal(markupEls(live, 'vibefit-media')[0].attrs['data-phase'], 'practice', 'tall stage');
+  // the skip button routes to the handler
+  let skipped = 0;
+  const wired = tree(practice('neck_side_stretch', 3), {}, { onSkip: () => (skipped += 1) });
+  assert.equal(skipped, 0, 'rendering skips nothing');
+  nodesWithClass(wired, 'vibefit-skip')[0].props.onClick();
+  assert.equal(skipped, 1);
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-skip')[0].inner, '跳过要点，直接开始 →');
+});
+
+test('contraindication-shown-in-onboarding-and-peek', () => {
+  const palm = byId('palm_warm');
+  // onboarding card: small print at the bottom
+  const html = markup(practice('palm_warm', 5));
+  const contra = markupEls(html, 'vibefit-contraindication');
+  assert.equal(contra.length, 1, 'one contraindication line on the onboarding panel');
+  assert.equal(stripTags(contra[0].inner), `禁忌${palm.contraindication}`);
+  assert.ok(html.indexOf('vibefit-step-card') < html.indexOf('vibefit-contraindication'), 'below the step card');
+  assert.ok(html.indexOf('vibefit-contraindication') < html.indexOf('vibefit-onboarding-foot'), 'above the skip row');
+  assert.ok(markupEls(html, 'vibefit-onboarding')[0].inner.includes('vibefit-contraindication'));
+  assert.equal(markupEls(html, 'vibefit-contraindication-tag')[0].inner, '禁忌');
+  // the ? peek lists it too
+  const peek = markup(practice('palm_warm', 30), { peekOpen: true });
+  const peekContra = markupEls(peek, 'vibefit-peek-contra');
+  assert.equal(peekContra.length, 1);
+  assert.equal(stripTags(peekContra[0].inner), `禁忌${palm.contraindication}`);
+  assert.ok(markupEls(peek, 'vibefit-peek')[0].inner.includes('vibefit-peek-contra'), 'inside the popover');
+  // every exercise carries one, and it is on every onboarding card
+  for (const ex of LIB.exercises) {
+    assert.equal(stripTags(markupEls(markup(practice(ex.id, 1)), 'vibefit-contraindication')[0].inner), `禁忌${ex.contraindication}`, ex.id);
+  }
+});
+
+test('peek-popover-lists-the-cue-cards-when-open', () => {
+  const neck = byId('neck_side_stretch');
+  const html = markup(practice('neck_side_stretch', 35), { peekOpen: true });
+  assert.deepEqual(markupEls(html, 'vibefit-peek-tag').map((el) => el.inner), ['1 / 3', '2 / 3', '3 / 3']);
+  assert.deepEqual(markupEls(html, 'vibefit-peek-item').map((el) => stripTags(el.inner)), neck.introCues.map((cue) => cue.text));
+  assert.equal(markupEls(html, 'vibefit-peek-title')[0].inner, '动作要点速览');
+  assert.equal(markupEls(html, 'vibefit-peek-detail').length, 0, 'cards are one sentence each; nothing more to expand');
+  assert.equal(markupEls(html, 'vibefit-help')[0].attrs['data-open'], 'true');
+  assert.ok(html.indexOf('class="vibefit-media"') < html.indexOf('class="vibefit-peek"'), 'popover sits inside the media area');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 35)), 'vibefit-peek').length, 0, 'closed by default');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 35)), 'vibefit-help')[0].attrs['data-open'], 'false');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 3), { peekOpen: true }), 'vibefit-peek').length, 0, 'never during onboarding');
+  // close link and ? button both toggle
+  const calls = [];
+  const wired = tree(practice('neck_side_stretch', 35), { peekOpen: true }, { onTogglePeek: () => calls.push('toggle') });
+  nodesWithClass(wired, 'vibefit-peek-close')[0].props.onClick();
+  nodesWithClass(wired, 'vibefit-help')[0].props.onClick();
+  assert.deepEqual(calls, ['toggle', 'toggle']);
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// HUD: countdown, progress bar, done card
+// ═════════════════════════════════════════════════════════════════════════
+
+test('practice-hud-has-countdown-and-progress-bar', () => {
+  const neck = byId('neck_side_stretch');
+  const html = (tSec) => markup(practice('neck_side_stretch', tSec));
+  assert.equal(markupEls(html(35), 'vibefit-countdown')[0].inner, '43', 'ceil(77.29 − 35)');
+  assert.equal(markupEls(html(35), 'vibefit-countdown-unit')[0].inner, 's');
+  const progress = (tSec) => markupEls(html(tSec), 'vibefit-progress-fill')[0].attrs.style;
+  assert.match(progress(35), /width:23\.8%/, '(35 − 21.79) / (77.29 − 21.79)');
+  assert.match(progress(neck.timeline.practiceStartSec), /width:0\.0%/);
+  assert.match(progress(80), /width:100\.0%/, 'clamped full past the end');
+  assert.equal(markupEls(html(80), 'vibefit-countdown')[0].inner, '00', 'floored at 00');
+  assert.equal(markupEls(html(35), 'vibefit-help').length, 1, 'peek button');
+  assert.equal(markupEls(html(35), 'vibefit-help')[0].attrs.title, '查看动作要点');
+  assert.equal(markupEls(html(35), 'vibefit-onboarding').length, 0, 'no onboarding panel while practicing');
+  assert.ok(!html(35).includes('跳过要点'));
+});
+
+test('celebrating-overlays-the-media-with-check-and-progress', () => {
+  const html = markup(celebrating('neck_side_stretch', tiers(['walk_break'])));
+  assert.equal(markupEls(html, 'vibefit-overlay')[0].attrs['data-view'], 'celebrating');
+  const media = markupEls(html, 'vibefit-media')[0];
+  assert.equal(media.attrs['data-phase'], 'practice', 'keeps the tall practice stage');
+  assert.ok(media.inner.includes('vibefit-celebrating'), 'completion overlay covers the media area, not the whole card');
+  assert.equal(markupEls(html, 'vibefit-celebrate-icon').length, 1, 'teal check disc');
+  assert.equal(markupEls(html, 'vibefit-celebrate-text')[0].inner, '「站立颈侧拉伸」今日放松已完成', 'names the exercise (v2 has no pain domain)');
+  assert.equal(markupEls(html, 'vibefit-celebrate-sub')[0].inner, '今日保养进度 1 / 9 · 即将自动关闭');
+  assert.ok(html.includes('站立颈侧拉伸'), 'card head still shows the finished exercise');
+  assert.equal(markupEls(html, 'vibefit-countdown')[0].inner, '00');
+  assert.match(markupEls(html, 'vibefit-progress-fill')[0].attrs.style, /width:100\.0%/);
+  assert.equal(markupEls(html, 'vibefit-help')[0].attrs['data-open'], 'false', 'the ? button stays, popover closed');
+  assert.equal(markupEls(html, 'vibefit-peek').length, 0, 'no popover on the done card');
+  assert.equal(markupEls(markup(celebrating('neck_side_stretch', FULL)), 'vibefit-celebrate-sub')[0].inner, '今日 9/9 全部达成 · 当天后续不再自动弹窗');
+});
+
+test('practice-with-an-unknown-exercise-renders-an-empty-overlay', () => {
+  // The reducer never starts an unknown id; should it ever happen the
+  // overlay must not throw — it simply has no card to show.
+  const html = markup(ui('practice', { session: { id: 'missing', elapsedMs: 1000 } }));
+  assert.ok(html.startsWith('<div class="vibefit-overlay"'), 'the overlay root still renders');
+  assert.equal(markupEls(html, 'vibefit-media').length, 0, 'no card for an unknown exercise');
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// GIF frame locker: WebCodecs path → <canvas>; no decoder → <img>
+// ═════════════════════════════════════════════════════════════════════════
+
+test('gif-visual-mounts-canvas-when-decoder-available', async () => {
+  const env = makeEnv({ fetchResponses: [gifResponse()] });
+  const state = practice('neck_side_stretch', 35); // hold (25.24 → 45.24)
+  const clock = (tSec) => ({ onReadClock: () => tSec * 1000 });
+  let tree_ = env.render(state, {}, clock(35));
+  // the canvas is mounted at once (it receives the frames once decoded)
+  let canvas = env.nodeByClass('vibefit-canvas');
+  assert.ok(canvas, 'a <canvas> is mounted when ImageDecoder exists');
+  assert.equal(env.nodes.some((node) => node.tagName === 'IMG'), false, 'no <img> on the WebCodecs path');
+  assert.equal(textOfClass(tree_, 'vibefit-media-hint'), '正在加载动作示范...', 'loading hint while decoding');
+  assert.deepEqual(
+    nodesWithClass(tree_, 'vibefit-visual').map((node) => [node.props['data-visual'], node.props['data-mode'], node.props['data-visual-state']]),
+    [['gif', 'canvas', 'loading']],
+  );
+  assert.equal(canvas.attrs['data-pending'], 'true', 'hidden until the frames are in');
+  env.stepFrames(2);
+  assert.equal(canvas.ctx.draws.length, 0, 'nothing to draw before the decode');
+
+  // fetch → decode every frame → plan
+  assert.deepEqual(env.log.fetches, ['vibefit-assets/gif/shoulder_1.gif'], 'same-origin route keyed by the visual.gif basename (R15)');
+  await env.settle();
+  assert.deepEqual(env.log.decoderInit, { type: 'image/gif', bytes: GIF_BYTES.byteLength }, 'ImageDecoder({data, type: image/gif})');
+  assert.deepEqual(env.log.decodes, Array.from({ length: FRAME_COUNT }, (_, i) => i), 'every frame decoded once, in order');
+  assert.equal(env.log.closes.length, FRAME_COUNT, 'every VideoFrame closed right after its bitmap was made');
+  assert.equal(env.log.bitmapCloses.length, 0, 'bitmaps are kept for the canvas');
+  assert.equal(env.runtime.dirty, true, 'the decode result is state');
+
+  tree_ = env.render(state, {}, clock(35));
+  canvas = env.nodeByClass('vibefit-canvas');
+  const visual = nodesWithClass(tree_, 'vibefit-visual')[0];
+  assert.equal(visual.props['data-visual-state'], 'ready');
+  assert.equal(nodesWithClass(tree_, 'vibefit-spinner').length, 0, 'spinner gone');
+  assert.equal(canvas.attrs['data-pending'], 'false');
+  assert.equal(nodesWithClass(tree_, 'vibefit-canvas')[0].props.width, undefined, 'canvas width attr is not managed through React'); // sized imperatively, see below
+  assert.equal(nodesWithClass(tree_, 'vibefit-audio').length, 1, 'the hidden <audio> still rides along');
+
+  // the rAF loop draws the frame the phase picks: hold locks the peak (frame 15)
+  env.stepFrames(1);
+  assert.equal(canvas.ctx.draws.length, 1, 'one draw on the first frame');
+  assert.equal(canvas.ctx.draws[0].index, 15, 'hold → the peak pose frame (static run nearest the 0.5 hint)');
+  assert.equal(canvas.width, 32, 'canvas sized to the decoded frames');
+  assert.equal(canvas.height, 32);
+  env.stepFrames(5);
+  assert.equal(canvas.ctx.draws.length, 1, 'hold never redraws: the picture is locked');
+  // move mid-phase: a frame on the way up (clock-driven, not the prop)
+  env.render(state, {}, clock(22.9));
+  env.stepFrames(1);
+  assert.equal(canvas.ctx.draws.length, 2);
+  const moving = canvas.ctx.draws[1].index;
+  assert.ok(moving > 0 && moving < 15, `move mid-phase shows an in-between frame (${moving})`);
+  env.render(state, {}, clock(23.5));
+  env.stepFrames(1);
+  assert.ok(canvas.ctx.draws[2].index > moving && canvas.ctx.draws[2].index < 15, 'later in move → closer to the peak');
+  // relax → back down; rest → the opening frame
+  env.render(state, {}, clock(46.34));
+  env.stepFrames(1);
+  assert.equal(canvas.ctx.draws[3].index, 7, 'relax midpoint (ease-in-out sine)');
+  env.render(state, {}, clock(48));
+  env.stepFrames(1);
+  assert.equal(canvas.ctx.draws[4].index, 0, 'rest keeps the opening frame');
+  // sub-tick resolution: the audio clock moves the picture between 250ms ticks
+  env.render(state, {}, clock(22.9));
+  env.stepFrames(1);
+  const before = canvas.ctx.draws.length;
+  env.render(state, {}, clock(22.9 + 0.05));
+  env.stepFrames(1);
+  assert.equal(canvas.ctx.draws.length, before + 1, '50ms of clock advanced the frame');
+  // no clock (the preview shell): the render-time tSec is used
+  env.render(state, {});
+  env.stepFrames(1);
+  assert.equal(canvas.ctx.draws[canvas.ctx.draws.length - 1].index, 15, 'prop t=35 → hold');
+  // unmount closes the bitmaps and stops the loop
+  env.runtime.unmount();
+  assert.equal(env.log.bitmapCloses.length, FRAME_COUNT, 'every bitmap released on unmount');
+  assert.ok(env.log.rafCancelled.length >= 1, 'the rAF loop is cancelled');
+});
+
+test('gif-decoder-without-track-count-decodes-until-the-end', async () => {
+  // Chrome may report frameCount 0 before the metadata lands: the loop
+  // then stops at the decoder's out-of-range rejection, keeping every frame.
+  const noCount = class {
+    constructor(init, log) {
+      this.inner = new FakeImageDecoder({ ...init, frameCount: FRAME_COUNT }, log);
+      log.decoderInit = { type: init.type, bytes: init.data.byteLength };
+    }
+    get tracks() {
+      return { selectedTrack: { frameCount: 0 } };
+    }
+    decode(options) {
+      return this.inner.decode(options);
+    }
+  };
+  const env = makeEnv({ decoder: noCount, fetchResponses: [gifResponse()] });
+  env.render(practice('neck_side_stretch', 35));
+  await env.settle();
+  assert.deepEqual(env.log.decodes, [...Array.from({ length: FRAME_COUNT }, (_, i) => i), FRAME_COUNT], 'one probe past the last frame ends the loop');
+  env.render(practice('neck_side_stretch', 35));
+  env.stepFrames(1);
+  assert.equal(env.nodeByClass('vibefit-canvas').ctx.draws[0].index, 15, 'the same plan as with a known count');
+  env.runtime.unmount();
+});
+
+test('gif-visual-falls-back-to-img-without-decoder', () => {
+  const state = practice('neck_side_stretch', 35);
+  // loading: spinner + hint, the <img> mounted but hidden until onLoad
+  const loading = markup(state, { gifStatus: 'loading' });
+  const img = markupEls(loading, 'vibefit-gif')[0];
+  assert.ok(img, 'an <img> is mounted when ImageDecoder is missing');
+  assert.equal(img.attrs.src, 'vibefit-assets/gif/shoulder_1.gif');
+  assert.equal(img.attrs.alt, '站立颈侧拉伸');
+  assert.equal(img.attrs['data-pending'], 'true');
+  assert.equal(markupEls(loading, 'vibefit-canvas').length, 0, 'no canvas without a decoder');
+  assert.equal(markupEls(loading, 'vibefit-spinner').length, 1);
+  assert.equal(markupEls(loading, 'vibefit-media-hint')[0].inner, '正在加载动作示范...');
+  assert.equal(markupEls(loading, 'vibefit-visual')[0].attrs['data-mode'], 'img');
+  assert.equal(markupEls(loading, 'vibefit-visual')[0].attrs['data-visual-state'], 'loading');
+  // ready: the gif itself; load/error report the exercise id
+  const events = [];
+  const ready = tree(state, { gifStatus: 'ready' }, { onGifLoad: (id) => events.push(['load', id]), onGifError: (id) => events.push(['error', id]) });
+  const readyImg = nodesWithClass(ready, 'vibefit-gif')[0];
+  assert.equal(readyImg.props['data-pending'], 'false');
+  assert.equal(nodesWithClass(ready, 'vibefit-spinner').length, 0);
+  assert.equal(nodesWithClass(ready, 'vibefit-visual')[0].props['data-visual-state'], 'ready');
+  readyImg.props.onLoad();
+  readyImg.props.onError();
+  assert.deepEqual(events, [
+    ['load', 'neck_side_stretch'],
+    ['error', 'neck_side_stretch'],
+  ]);
+  // error: the breathing-ring fallback carrying the exercise name
+  const error = markup(state, { gifStatus: 'error' });
+  assert.equal(markupEls(error, 'vibefit-gif').length, 0);
+  assert.equal(markupEls(error, 'vibefit-spinner').length, 0);
+  assert.equal(markupEls(error, 'vibefit-halo').length, 2, 'double halo');
+  assert.equal(markupEls(error, 'vibefit-breathing-text')[0].inner, '站立颈侧拉伸');
+  assert.equal(markupEls(error, 'vibefit-visual')[0].attrs['data-visual-state'], 'error');
+  assert.equal(markupEls(error, 'vibefit-countdown')[0].inner, '43', 'the countdown keeps running');
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// SVG two-state visuals
+// ═════════════════════════════════════════════════════════════════════════
+
+test('svg-visual-gets-data-phase-attribute', async () => {
+  const attr = (tSec) => markupEls(markup(practice('chin_tuck', tSec)), 'vibefit-svg-stage')[0]?.attrs['data-phase'];
+  // declarative: the wrapper mirrors the phase the whole time
+  assert.equal(attr(30), 'contract', 'contract phase (28.61 → 33.61 is rep 2)');
+  assert.equal(attr(28.61), 'contract', 'exactly at the contract startSec');
+  assert.equal(attr(27.61), 'relax', 'the 1s release');
+  assert.equal(attr(27.6), 'contract', 'one tick before the release');
+  assert.equal(attr(10), 'relax', 'onboarding: the figure waits in the neutral pose');
+  assert.equal(attr(0), 'relax');
+  assert.equal(attr(83), 'relax', 'after the done bell');
+  const html = markup(practice('chin_tuck', 30));
+  assert.equal(markupEls(html, 'vibefit-visual')[0].attrs['data-visual'], 'svg_2frame');
+  assert.equal(markupEls(html, 'vibefit-visual')[0].attrs['data-mode'], 'svg');
+  assert.equal(markupEls(html, 'vibefit-gif').length + markupEls(html, 'vibefit-canvas').length, 0, 'no img/canvas for an svg exercise');
+  assert.equal(markupEls(html, 'vibefit-media-hint')[0].inner, '正在加载动作示范...', 'loading until fetched');
+
+  // the live path: fetch → DOMParser → inline <svg> adopted into a shadow
+  // root on the stage → data-phase on its root
+  const env = makeEnv({ decoder: false, fetchResponses: [svgResponse()], domParser: true });
+  env.render(practice('chin_tuck', 30));
+  assert.deepEqual(env.log.fetches, ['vibefit-assets/visual/chin_tuck.svg'], 'same-origin visual route');
+  await env.settle();
+  let tree_ = env.render(practice('chin_tuck', 30));
+  const host = env.nodeByClass('vibefit-svg-stage');
+  const svg = env.log.svgEls[0];
+  assert.equal(env.log.parsed[0].type, 'image/svg+xml');
+  // a shadow root: the visual's own <style> (generic class names such as
+  // .label) must never reach the host document
+  const root = host.shadowRoot;
+  assert.ok(root, 'the stage carries a shadow root');
+  assert.equal(root.children[0], svg, 'the parsed <svg> element is appended into it (no innerHTML)');
+  assert.equal(host.children.length, 0, 'nothing of the visual lands in the light DOM');
+  assert.equal(svg.attrs.width, '100%', 'sized by its own attributes: the shadow tree is out of the overlay stylesheet\'s reach');
+  assert.equal(svg.attrs.height, '100%');
+  assert.equal(svg.attrs['data-phase'], 'contract', "set on the svg root — what the shipped SVG's CSS reads");
+  assert.equal(host.attrs['data-phase'], 'contract');
+  assert.equal(nodesWithClass(tree_, 'vibefit-visual')[0].props['data-visual-state'], 'ready');
+  assert.equal(nodesWithClass(tree_, 'vibefit-spinner').length, 0);
+  // the phase flips → the attribute follows, the element is NOT re-fetched
+  env.render(practice('chin_tuck', 28.1));
+  assert.equal(svg.attrs['data-phase'], 'relax');
+  assert.equal(env.log.fetches.length, 1, 'one fetch per mount');
+  assert.equal(root.children.length, 1, 'the same <svg> stays mounted');
+  env.render(practice('chin_tuck', 30.5));
+  assert.equal(svg.attrs['data-phase'], 'contract');
+  // unmount removes it
+  env.runtime.unmount();
+  assert.equal(root.children.length, 0, 'the <svg> is removed with the component');
+  assert.deepEqual(root.removed, [svg]);
+});
+
+test('svg-inline-is-sanitized-before-adoption', async () => {
+  const { loadSvgElement, svgPhaseAttr } = plainClient.visuals;
+  assert.equal(typeof loadSvgElement, 'function', 'visuals helpers are exposed on __test');
+  assert.equal(svgPhaseAttr('contract'), 'contract');
+  assert.equal(svgPhaseAttr('relax'), 'relax');
+  assert.equal(svgPhaseAttr(undefined), 'relax', 'no phase → the neutral state');
+  assert.equal(svgPhaseAttr({ kind: 'contract' }), 'contract', 'a phase object works too');
+  // the parser double hands back an <svg> with a script node and handlers
+  const script = fakeNode('script');
+  const svg = fakeNode('svg');
+  svg.appendChild(script);
+  svg.setAttribute('onclick', 'alert(1)');
+  svg.setAttribute('onload', 'alert(2)');
+  svg.setAttribute('viewBox', '0 0 10 10');
+  const inner = fakeNode('g');
+  inner.setAttribute('onmouseover', 'x');
+  inner.setAttribute('data-phase', 'contract');
+  svg.appendChild(inner);
+  // the double answers like a real XML parser: an <svg> root only for an <svg> document
+  class Parser {
+    parseFromString(text, type) {
+      this.seen = { text, type };
+      return { querySelector: (selector) => (selector === 'svg' && /^<svg[\s\/>]/.test(text) ? svg : null) };
+    }
+  }
+  const el = await loadSvgElement('vibefit-assets/visual/x.svg', async () => ({ ok: true, status: 200, text: async () => '<svg/>' }), Parser);
+  assert.equal(el, svg, 'the parsed root element is handed back');
+  assert.equal(svg.children.includes(script), false, 'script elements are dropped');
+  assert.equal(svg.attrs.onclick, undefined, 'event handler attributes are stripped');
+  assert.equal(svg.attrs.onload, undefined);
+  assert.equal(inner.attrs.onmouseover, undefined);
+  assert.equal(svg.attrs.viewBox, '0 0 10 10', 'ordinary attributes stay');
+  assert.equal(inner.attrs['data-phase'], 'contract');
+  // embedding and SMIL go; an in-document reference stays, a javascript: href does not
+  const foreign = fakeNode('foreignObject');
+  const animate = fakeNode('animate');
+  const anchor = fakeNode('a');
+  anchor.setAttribute('href', 'javascript:alert(1)');
+  const use = fakeNode('use');
+  use.setAttribute('href', '#head');
+  use.setAttribute('xlink:href', 'javascript:x');
+  inner.appendChild(anchor);
+  inner.appendChild(use);
+  svg.appendChild(foreign);
+  svg.appendChild(animate);
+  await loadSvgElement('vibefit-assets/visual/x.svg', async () => ({ ok: true, status: 200, text: async () => '<svg/>' }), Parser);
+  assert.equal(svg.children.includes(foreign), false, 'foreignObject is dropped');
+  assert.equal(svg.children.includes(animate), false, 'SMIL animation elements are dropped');
+  assert.equal(anchor.attrs.href, undefined, 'a javascript: href is stripped');
+  assert.equal(use.attrs.href, '#head', 'an in-document reference stays');
+  assert.equal(use.attrs['xlink:href'], undefined);
+  // failures reject (the component turns them into the ring fallback)
+  await assert.rejects(loadSvgElement('u', async () => ({ ok: false, status: 404 }), Parser), /HTTP 404/);
+  await assert.rejects(loadSvgElement('u', async () => ({ ok: true, status: 200, text: async () => '<html/>' }), Parser), /not an <svg>/);
+  await assert.rejects(loadSvgElement('u', async () => { throw new TypeError('Failed to fetch'); }, Parser), /Failed to fetch/);
+  // no fetch, no DOMParser, or a root the sanitizer cannot enumerate: fail closed
+  await assert.rejects(loadSvgElement('u', undefined, Parser), /fetch is unavailable/);
+  await assert.rejects(loadSvgElement('u', async () => ({ ok: true, status: 200, text: async () => '<svg/>' }), undefined), /DOMParser is unavailable/);
+  const opaque = fakeNode('svg');
+  opaque.getAttributeNames = undefined;
+  await assert.rejects(
+    loadSvgElement('u', async () => ({ ok: true, status: 200, text: async () => '<svg/>' }), class {
+      parseFromString() {
+        return { querySelector: () => opaque };
+      }
+    }),
+    /cannot be sanitized/,
+  );
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// Breathing ring / eye halo / palm halo phases
+// ═════════════════════════════════════════════════════════════════════════
+
+test('ring-visuals-follow-phases', () => {
+  const wrap = (id, tSec) => markupEls(markup(practice(id, tSec)), 'vibefit-halo-wrap')[0].attrs;
+  // breath ring: inhale grows 0→1 across the phase, exhale shrinks 1→0
+  assert.equal(wrap('breath_reset', 21.82)['data-amount'], '0.00', 'inhale start');
+  assert.equal(wrap('breath_reset', 23.82)['data-amount'], '0.50', 'inhale midpoint (4s)');
+  assert.equal(wrap('breath_reset', 25.819)['data-amount'], '1.00', 'inhale end');
+  assert.equal(wrap('breath_reset', 25.82)['data-amount'], '1.00', 'exhale starts full');
+  assert.equal(wrap('breath_reset', 28.82)['data-amount'], '0.50', 'exhale midpoint (6s)');
+  assert.equal(wrap('breath_reset', 31.819)['data-amount'], '0.00', 'exhale end');
+  assert.equal(wrap('breath_reset', 31.82)['data-amount'], '0.00', 'next inhale starts empty');
+  assert.equal(wrap('breath_reset', 10)['data-drive'], 'timeline', 'clock-driven');
+  // eye halo: a contraction around every blinkAtSec (absolute seconds, ±0.3s)
+  assert.equal(wrap('gaze_blink', 16.46)['data-blink'], 'true', 'blink instant');
+  assert.equal(wrap('gaze_blink', 16.16)['data-blink'], 'true', 'blink window opens');
+  assert.equal(wrap('gaze_blink', 16.76)['data-blink'], 'true', 'blink window closes');
+  assert.equal(wrap('gaze_blink', 15)['data-blink'], 'false', 'between blinks');
+  assert.equal(wrap('gaze_blink', 26.46)['data-blink'], 'true', 'the next blink 10s later');
+  assert.equal(markupEls(markup(practice('gaze_blink', 30)), 'vibefit-eye-icon').length, 1, 'the eye disc');
+  assert.equal(wrap('gaze_blink', 10)['data-drive'], 'timeline');
+  // walk: a pulse at every promptsAtSec (absolute)
+  assert.equal(wrap('walk_break', 26.93)['data-prompt'], 'true');
+  assert.equal(wrap('walk_break', 41.93)['data-prompt'], 'true');
+  assert.equal(wrap('walk_break', 26.5)['data-prompt'], 'false');
+  assert.equal(wrap('walk_break', 38.86)['data-prompt'], 'false', 'prompt times are absolute: 26.93 + startSec (11.93) is where a re-offset prompt would be');
+  // palm halo: fast pulse while rubbing, slow while cupping
+  assert.equal(wrap('palm_warm', 20)['data-pulse'], 'fast');
+  assert.equal(wrap('palm_warm', 28.53)['data-pulse'], 'slow', 'cup_warm from its startSec');
+  assert.equal(wrap('palm_warm', 28.53)['data-drive'], 'idle', 'CSS-driven, not clock-driven');
+  assert.equal(wrap('palm_warm', 5)['data-pulse'], 'idle');
+  assert.equal(markupEls(markup(practice('palm_warm', 20)), 'vibefit-palm-icon').length, 1);
+  assert.equal(markupEls(markup(practice('breath_reset', 23)), 'vibefit-ring-core').length, 1, 'the breathing disc');
+  // the ring carries the exercise name; the media wrapper names the visual
+  assert.equal(markupEls(markup(practice('breath_reset', 23)), 'vibefit-breathing-text')[0].inner, '膈肌呼吸');
+  assert.equal(markupEls(markup(practice('breath_reset', 23)), 'vibefit-media')[0].attrs['data-visual'], 'breath_ring');
+  assert.equal(markupEls(markup(practice('gaze_blink', 23)), 'vibefit-media')[0].attrs['data-visual'], 'eye_halo');
+  assert.equal(markupEls(markup(practice('palm_warm', 23)), 'vibefit-media')[0].attrs['data-visual'], 'palm_halo');
+  for (const id of ['breath_reset', 'gaze_blink', 'palm_warm', 'walk_break']) {
+    const html = markup(practice(id, 23));
+    assert.equal(markupEls(html, 'vibefit-halo').length, 2, `${id}: double halo`);
+    assert.equal(markupEls(html, 'vibefit-gif').length + markupEls(html, 'vibefit-canvas').length, 0, `${id}: no gif/canvas`);
+    assert.equal(markupEls(html, 'vibefit-visual')[0].attrs['data-visual-state'], 'ready', `${id}: nothing to load`);
+    assert.equal(markupEls(html, 'vibefit-visual')[0].attrs['data-mode'], 'ring');
+  }
+});
+
+test('ring-scale-is-driven-by-the-clock-between-ticks', () => {
+  const env = makeEnv({ decoder: false });
+  const scaleOf = (node) => Number(/scale\(([^)]+)\)/.exec(node.style.transform)[1]);
+  const state = practice('breath_reset', 23);
+  env.render(state, {}, { onReadClock: () => 23 * 1000 });
+  const halos = env.nodes.filter((node) => /(^|\s)vibefit-halo(\s|$)/.test(node.className));
+  const core = env.nodeByClass('vibefit-ring-core');
+  assert.equal(halos.length, 2);
+  const MIN = 0.55; // scale = 0.55 + 0.45·amount
+  const scaleAt = (tSec) => {
+    env.render(state, {}, { onReadClock: () => tSec * 1000 });
+    env.stepFrames(1);
+    return scaleOf(halos[0]);
+  };
+  assert.equal(scaleAt(21.82), MIN);
+  assert.ok(Math.abs(scaleAt(23.82) - (MIN + 0.225)) < 1e-9, 'inhale midpoint: halfway up');
+  assert.ok(Math.abs(scaleAt(25.82) - 1) < 1e-9, 'full at the end of the inhale');
+  assert.ok(Math.abs(scaleAt(28.82) - (MIN + 0.225)) < 1e-9, 'exhale midpoint: halfway down');
+  assert.equal(scaleAt(31.82), MIN, 'empty at the end of the exhale');
+  // sub-tick resolution: the clock, not the 250ms prop, drives the scale
+  const a = scaleAt(24.0);
+  const b = scaleAt(24.1);
+  assert.ok(b > a, '100ms of audio clock moves the ring');
+  // the second halo lags the first by 1.5s (phase opposition, like the CSS)
+  env.render(state, {}, { onReadClock: () => 24.0 * 1000 });
+  env.stepFrames(1);
+  assert.notEqual(scaleOf(halos[0]), scaleOf(halos[1]), `halos differ (${scaleOf(halos[0])} vs ${scaleOf(halos[1])})`);
+  // the core disc follows the amount
+  assert.ok(/scale\(/.test(core.style.transform), 'the core disc scales too');
+  // eye blink: the halos contract and the eye closes around blinkAtSec
+  const gaze = practice('gaze_blink', 16.46);
+  env.render(gaze, {}, { onReadClock: () => 16.06 * 1000 }); // just outside the ±0.3s window
+  const gHalos = env.nodes.filter((node) => /(^|\s)vibefit-halo(\s|$)/.test(node.className));
+  const eye = env.nodeByClass('vibefit-eye-icon');
+  env.stepFrames(1);
+  const open = scaleOf(gHalos[0]);
+  assert.equal(eye.style.transform, 'scaleY(1)', 'open eye between blinks');
+  env.render(gaze, {}, { onReadClock: () => 16.46 * 1000 });
+  env.stepFrames(1);
+  assert.ok(scaleOf(gHalos[0]) < open * 0.8, 'the halo contracts at the blink');
+  assert.equal(eye.style.transform, 'scaleY(0.1)', 'the eye closes');
+  env.render(gaze, {}, { onReadClock: () => 16.86 * 1000 });
+  env.stepFrames(1);
+  assert.equal(eye.style.transform, 'scaleY(1)', 'and opens again');
+  // walk prompt: the ring swells for an instant
+  const walk = practice('walk_break', 26.93);
+  env.render(walk, {}, { onReadClock: () => 26.5 * 1000 }); // just before the window opens
+  const wHalos = env.nodes.filter((node) => /(^|\s)vibefit-halo(\s|$)/.test(node.className));
+  env.stepFrames(1);
+  const calm = scaleOf(wHalos[0]);
+  env.render(walk, {}, { onReadClock: () => 26.93 * 1000 });
+  env.stepFrames(1);
+  assert.ok(scaleOf(wHalos[0]) > calm * 1.15, 'the pulse swells the halo');
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// Degradation (Review Focus 5): nothing crashes, the countdown keeps running.
+// Chain: canvas → <img> → ring (a fetch failure skips the <img>: it would
+// only hit the same route again); every SVG failure → the ring.
+// ═════════════════════════════════════════════════════════════════════════
+
+async function afterSettle(env, state, view = {}, handlers = {}) {
+  env.render(state, view, handlers);
+  await env.settle();
+  const tree_ = env.render(state, view, handlers);
+  env.stepFrames(2);
+  env.runtime.unmount();
+  return tree_;
+}
+
+// The ring placeholder every failed visual ends in: nothing broken left on
+// screen, the name on the ring, the countdown and the label keep running.
+function expectFallback(tree_, zhName, countdown) {
+  const visual = nodesWithClass(tree_, 'vibefit-visual')[0];
+  assert.equal(visual.props['data-visual-state'], 'error', `${zhName}: error state`);
+  assert.equal(visual.props['data-mode'], 'ring');
+  assert.equal(textOfClass(tree_, 'vibefit-breathing-text'), zhName, `${zhName}: the ring carries the exercise name`);
+  assert.equal(nodesWithClass(tree_, 'vibefit-halo').length, 2, `${zhName}: double halo`);
+  assert.equal(nodesWithClass(tree_, 'vibefit-canvas').length + nodesWithClass(tree_, 'vibefit-gif').length, 0, `${zhName}: no broken canvas/img`);
+  assert.equal(nodesWithClass(tree_, 'vibefit-svg-stage').length, 0, `${zhName}: no empty svg stage`);
+  assert.equal(nodesWithClass(tree_, 'vibefit-spinner').length, 0, `${zhName}: not stuck loading`);
+  assert.equal(textOfClass(tree_, 'vibefit-countdown'), String(countdown), `${zhName}: the countdown keeps running`);
+  assert.equal(textOfClass(tree_, 'vibefit-phase-label'), zhName === '站立颈侧拉伸' ? '定格保持' : '收', `${zhName}: the label keeps running`);
+  assert.equal(nodesWithClass(tree_, 'vibefit-audio').length, 1, `${zhName}: the audio element is still there`);
+}
+
+// The <img> stage of the WebCodecs path — a DECODE failure hands the GIF to
+// the browser's own decoder (the plan's chain: canvas → <img> → ring) while
+// the countdown keeps running. Returns the <img> node so a test can drive
+// its onLoad / onError.
+function expectImgStage(tree_, zhName, countdown) {
+  const visual = nodesWithClass(tree_, 'vibefit-visual')[0];
+  assert.equal(visual.props['data-mode'], 'img', `${zhName}: the browser decoder takes over`);
+  assert.equal(visual.props['data-visual-state'], 'loading', `${zhName}: the <img> is still loading`);
+  const img = nodesWithClass(tree_, 'vibefit-gif')[0];
+  assert.ok(img, `${zhName}: an <img> is mounted`);
+  assert.equal(img.props.src, 'vibefit-assets/gif/shoulder_1.gif', `${zhName}: the same route the decoder fetched`);
+  assert.equal(img.props.alt, zhName);
+  assert.equal(img.props['data-pending'], 'true');
+  assert.equal(nodesWithClass(tree_, 'vibefit-canvas').length, 0, `${zhName}: no broken canvas`);
+  assert.equal(nodesWithClass(tree_, 'vibefit-halo').length, 0, `${zhName}: not the ring yet`);
+  assert.equal(textOfClass(tree_, 'vibefit-countdown'), String(countdown), `${zhName}: the countdown keeps running`);
+  assert.equal(nodesWithClass(tree_, 'vibefit-audio').length, 1, `${zhName}: the audio element is still there`);
+  return img;
+}
+
+test('visual-degradation-paths', async () => {
+  const neck = practice('neck_side_stretch', 35);
+  const chin = practice('chin_tuck', 30);
+  // 1) decoder present, fetch 404 (the preview shell's case) → the ring: an
+  //    <img> would only hit the same route again
+  let env = makeEnv({ fetchResponses: [{ ok: false, status: 404 }] });
+  let tree_ = await afterSettle(env, neck, {}, { onReadClock: () => 35_000 });
+  expectFallback(tree_, '站立颈侧拉伸', 43);
+  assert.equal(env.log.decodes.length, 0, 'nothing decoded from a 404');
+  // 2) decoder present, the network rejects
+  env = makeEnv({ fetchResponses: [new TypeError('Failed to fetch')] });
+  tree_ = await afterSettle(env, neck);
+  expectFallback(tree_, '站立颈侧拉伸', 43);
+  // 3) decode throws on the very first frame → the <img>; its load → the
+  //    GIF itself, its error → the ring (the whole chain, one session)
+  env = makeEnv({
+    decoder: class {
+      async decode({ frameIndex }) {
+        throw new Error(`decode failed at ${frameIndex}`);
+      }
+    },
+    fetchResponses: [gifResponse()],
+  });
+  env.render(neck, {}, { onReadClock: () => 35_000 });
+  await env.settle();
+  assert.equal(env.log.closes.length, 0, 'no frame was ever handed out to close');
+  tree_ = env.render(neck, {}, { onReadClock: () => 35_000 });
+  let img = expectImgStage(tree_, '站立颈侧拉伸', 43);
+  assert.equal(env.log.fetches.length, 1, 'the decode fetched once; the <img> is the browser\'s own load of the same route');
+  img.props.onLoad();
+  tree_ = env.render(neck, {}, { onReadClock: () => 35_000 });
+  assert.equal(nodesWithClass(tree_, 'vibefit-visual')[0].props['data-visual-state'], 'ready', 'the <img> loaded → the GIF itself is the visual');
+  assert.equal(nodesWithClass(tree_, 'vibefit-gif')[0].props['data-pending'], 'false');
+  assert.equal(nodesWithClass(tree_, 'vibefit-spinner').length, 0);
+  nodesWithClass(tree_, 'vibefit-gif')[0].props.onError();
+  tree_ = env.render(neck, {}, { onReadClock: () => 35_000 });
+  env.stepFrames(2);
+  expectFallback(tree_, '站立颈侧拉伸', 43);
+  env.runtime.unmount();
+  // 3b) decode throws midway: the frames so far still lock (a shorter loop)
+  env = makeEnv({
+    decoder: class {
+      constructor(init, log) {
+        this.inner = new FakeImageDecoder(init, log);
+      }
+      get tracks() {
+        return this.inner.tracks;
+      }
+      async decode({ frameIndex }) {
+        if (frameIndex >= 20) throw new Error('truncated');
+        return this.inner.decode({ frameIndex });
+      }
+    },
+    fetchResponses: [gifResponse()],
+  });
+  tree_ = await afterSettle(env, neck);
+  assert.equal(nodesWithClass(tree_, 'vibefit-visual')[0].props['data-visual-state'], 'ready', 'a truncated decode still locks');
+  assert.equal(env.nodeByClass('vibefit-canvas').ctx.draws[0].index, 15, 'on the peak the frames so far contain');
+  // 4) no createImageBitmap → the <img> path from the start (a degradation, not an error)
+  env = makeEnv({ createBitmap: false, fetchResponses: [gifResponse()] });
+  tree_ = env.render(neck, { gifStatus: 'loading' });
+  assert.ok(nodesWithClass(tree_, 'vibefit-gif')[0], 'no bitmap API → <img>');
+  assert.equal(env.log.fetches.length, 0, 'nothing fetched on the img path');
+  env.runtime.unmount();
+  // 4b) createImageBitmap rejects once the decoder is in play → the <img> stage
+  env = makeEnv({ createBitmap: async () => { throw new Error('bitmap failed'); }, fetchResponses: [gifResponse()] });
+  tree_ = await afterSettle(env, neck);
+  expectImgStage(tree_, '站立颈侧拉伸', 43);
+  // 5) SVG fetch 404
+  env = makeEnv({ decoder: false, fetchResponses: [{ ok: false, status: 404 }], domParser: true });
+  tree_ = await afterSettle(env, chin);
+  expectFallback(tree_, '坐姿收下巴', 53);
+  // 5b) the fetched document is not an <svg>
+  env = makeEnv({ decoder: false, fetchResponses: [svgResponse('<html><body>nope</body></html>')], domParser: 'none' });
+  tree_ = await afterSettle(env, chin);
+  expectFallback(tree_, '坐姿收下巴', 53);
+  // 5c) no DOMParser at all (an out-of-browser host) → the ring, never a hang
+  env = makeEnv({ decoder: false, fetchResponses: [svgResponse()] });
+  tree_ = await afterSettle(env, chin);
+  expectFallback(tree_, '坐姿收下巴', 53);
+  // 6) an unknown or missing visual type → the ring, never a crash
+  const weird = { ...byId('walk_break'), visual: { type: 'hologram' } };
+  const weirdData = { ...LIB, exercises: [weird] };
+  tree_ = tree(ui('practice', { session: sessionAt('walk_break', 30), data: weirdData }), {}, {}, makeEnv({ decoder: false }));
+  assert.equal(nodesWithClass(tree_, 'vibefit-visual')[0].props['data-visual-state'], 'error');
+  assert.equal(textOfClass(tree_, 'vibefit-breathing-text'), '起身走动');
+  const bare = { id: 'bare', zhName: '裸节', timeline: { practiceStartSec: 1, bellDoneAtSec: 5 }, introCues: [{ step: 1, cardSwitchAtSec: 0, text: '裸' }], phases: [{ kind: 'hold', startSec: 1, endSec: 5 }] };
+  const bareData = { exercises: [bare] };
+  const bareHtml = markup(ui('practice', { session: sessionAt('bare', 2), data: bareData }), {}, {}, undefined);
+  assert.ok(bareHtml.includes('裸节'), 'an exercise without a visual renders the ring with its name');
+  assert.ok(markup(ui('practice', { session: sessionAt('bare', 0.5), data: bareData })).includes('跳过要点'), 'and onboards without steps/contraindication');
+  // 7) ImageDecoder that yields no frame at all → the <img> stage
+  env = makeEnv({ decoder: class { async decode() { throw new RangeError('no frames'); } }, fetchResponses: [gifResponse()] });
+  tree_ = await afterSettle(env, neck);
+  expectImgStage(tree_, '站立颈侧拉伸', 43);
+});
+
+test('visuals-render-under-real-react', () => {
+  // Every visual type through real React's server renderer (hook order, key
+  // warnings, valid nesting): one markup per exercise and per view.
+  const htmls = [markup(ui('pill')), markup(ui('celebrating', { session: null }))];
+  for (const ex of LIB.exercises) {
+    const mid = (ex.timeline.practiceStartSec + ex.timeline.bellDoneAtSec) / 2;
+    htmls.push(markup(practice(ex.id, 1)));
+    htmls.push(markup(practice(ex.id, mid, { isMuted: false }), { peekOpen: true }));
+    htmls.push(markup(celebrating(ex.id, FULL)));
+  }
+  for (const html of htmls) {
+    assert.ok(html.startsWith('<div class="vibefit-overlay"'), 'the overlay root');
+  }
+  const mid = markup(practice('neck_side_stretch', 35));
+  assert.ok(mid.includes('<img'), 'no ImageDecoder in this sandbox → <img>');
+  assert.equal((mid.match(/class="vibefit-audio"/g) ?? []).length, 1, 'exactly one <audio>');
+  assert.ok(markup(practice('chin_tuck', 30)).includes('vibefit-svg-stage'));
+});
+
+// ═════════════════════════════════════════════════════════════════════════
+// Stylesheet: the overlay's CSS ships inside client.js as `STYLE_TEXT` and
+// `apply` injects it through `injectStyles`. Every class the vdom can emit
+// must have a selector, no rule may leak into host globals, and the v2
+// visual states must be styled (canvas, svg stage, ring drive/pulse).
+// ═════════════════════════════════════════════════════════════════════════
+
+const { STYLE_TEXT, injectStyles } = plainClient;
+
+function collectClassNames(node, out = new Set()) {
+  if (node === null || node === undefined) return out;
+  if (Array.isArray(node)) {
+    for (const child of node) collectClassNames(child, out);
+    return out;
+  }
+  if (typeof node !== 'object') return out;
+  const props = node.props;
+  if (props && typeof props === 'object') {
+    if (typeof props.className === 'string') {
+      for (const token of props.className.split(/\s+/)) if (token) out.add(token);
+    }
+    collectClassNames(props.children, out);
+  }
+  return out;
+}
 
 // Top-level rules of a stylesheet as [{prelude, body, kind}]: @keyframes
 // blocks are collapsed into one entry, @media/@supports groups are flattened
@@ -463,10 +1345,7 @@ function parseRules(rawCss) {
   parseBlock();
   return rules;
 }
-
 const selectorRules = (css) => parseRules(css).filter((rule) => rule.kind === 'rule');
-
-// Split a selector list on top-level commas only (`:where(h3, p)` is one).
 function splitSelectors(prelude) {
   const out = [];
   let depth = 0;
@@ -484,47 +1363,65 @@ function splitSelectors(prelude) {
 }
 
 test('style-text-covers-every-rendered-class', () => {
-  assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
-  const data = buildData();
-  const session = (id, elapsedMs) => ({ id, elapsedMs });
-  const all = ['waist', 'shoulder', 'finger', 'leg', 'eye'];
+  assert.equal(typeof STYLE_TEXT, 'string');
+  const env = makeEnv({ fetchResponses: [gifResponse()] });
   const trees = [
-    vdom(ui('pill'), data),
-    vdom(ui('pill', { completedDomains: all }), data),
-    vdom(ui('hub'), data),
-    vdom(ui('hub', { completedDomains: ['waist', 'shoulder'] }), data),
-    vdom(ui('hub', { completedDomains: all, isMuted: false }), data),
-    vdom(ui('practice', { session: session('waist_1', 0) }), data),
-    vdom(ui('practice', { session: session('waist_1', 10_500) }), data),
-    vdom(ui('practice', { session: session('waist_1', 20_000) }), data),
-    vdom(ui('practice', { session: session('waist_1', 20_000) }), data, {}, { peekOpen: true }),
-    vdom(ui('practice', { session: session('waist_1', 20_000) }), data, {}, { gifStatus: 'loading' }),
-    vdom(ui('practice', { session: session('waist_1', 20_000) }), data, {}, { gifStatus: 'error' }),
-    vdom(ui('practice', { session: session('waist_1', 46_000) }), data),
-    vdom(ui('practice', { session: session('finger_2', 30_000) }), data),
-    vdom(ui('practice', { session: session('eye_1', 30_000) }), data),
-    vdom(ui('practice', { session: session('eye_1', 30_000), isMuted: false }), data),
-    vdom(ui('celebrating', { session: session('waist_1', 50_000), completedDomains: ['waist'] }), data),
-    vdom(ui('celebrating', { session: session('waist_1', 50_000), completedDomains: all }), data),
-    vdom(ui('practice', { session: session('missing', 1000) }), data),
+    tree(ui('pill')),
+    tree(ui('pill', { completedByTier: FULL })),
+    tree(ui('hub', { completedByTier: FULL, isMuted: false })),
   ];
+  // every exercise onboarding, mid-practice, with the peek open, in the done
+  // state, and every visual state (loading / ready / error, canvas and img)
+  for (const ex of LIB.exercises) {
+    const mid = (ex.timeline.practiceStartSec + ex.timeline.bellDoneAtSec) / 2;
+    trees.push(tree(practice(ex.id, 1, { isMuted: false })));
+    trees.push(tree(practice(ex.id, mid), { peekOpen: true }));
+    trees.push(tree(celebrating(ex.id, FULL)));
+  }
+  for (const gifStatus of ['loading', 'ready', 'error']) {
+    trees.push(tree(practice('neck_side_stretch', 35), { gifStatus }));
+  }
+  // the WebCodecs sandbox: canvas loading → ready → error
+  const live = makeEnv({ fetchResponses: [gifResponse()] });
+  trees.push(live.render(practice('neck_side_stretch', 35)));
+  trees.push(tree(ui('practice', { session: sessionAt('missing', 1) }), {}, {}, makeEnv({ decoder: false })));
   const classes = new Set();
-  for (const tree of trees) collectClassNames(tree, classes);
-  assert.ok(classes.size >= 25, `the sweep renders every view (${classes.size} distinct classes)`);
-  // Comments stripped: a class named in a comment is not a selector.
+  for (const item of trees) collectClassNames(item, classes);
+  assert.ok(classes.size >= 30, `the sweep renders every view (${classes.size} distinct classes)`);
   const css = STYLE_TEXT.replace(/\/\*[\s\S]*?\*\//g, '');
   const missing = [];
   for (const token of classes) {
     if (!token.startsWith('vibefit-')) continue;
     // Whole-token match: `.vibefit-pill` must not be satisfied by `.vibefit-pill-badge`.
-    const selector = new RegExp('\\.' + token + '(?![\\w-])');
-    if (!selector.test(css)) missing.push(token);
+    if (!new RegExp('\\.' + token + '(?![\\w-])').test(css)) missing.push(token);
   }
   assert.deepEqual(missing, [], 'every vibefit-* class has a selector in STYLE_TEXT');
+  // the v2 visual states are styled explicitly
+  for (const expected of [
+    '.vibefit-canvas',
+    '.vibefit-svg-stage',
+    '.vibefit-visual',
+    '.vibefit-contraindication',
+    '.vibefit-contraindication-tag',
+    '.vibefit-peek-contra',
+    '.vibefit-peek-contra-tag',
+    '.vibefit-palm-icon',
+    '.vibefit-ring-core',
+    '.vibefit-step-text',
+    '[data-drive="timeline"]',
+    '[data-pulse="fast"]',
+    '[data-pulse="slow"]',
+    '@keyframes vibefit-pulse-fast',
+    '@keyframes vibefit-pulse-slow',
+    '[data-kind="done"]',
+  ]) {
+    assert.ok(css.includes(expected), `STYLE_TEXT styles ${expected}`);
+  }
+  // the clock-driven halos must not fight a CSS animation (animations win over inline transforms)
+  assert.match(css, /\.vibefit-halo-wrap\[data-drive="timeline"\] \.vibefit-halo \{ animation: none; \}/);
 });
 
 test('style-text-has-no-host-global-selectors', () => {
-  assert.equal(typeof STYLE_TEXT, 'string');
   const rules = selectorRules(STYLE_TEXT);
   assert.ok(rules.length >= 20, `stylesheet has real rules (${rules.length})`);
   const offenders = [];
@@ -540,7 +1437,6 @@ test('style-text-has-no-host-global-selectors', () => {
 });
 
 test('style-text-pins-overlay-to-bottom-right', () => {
-  assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
   const rule = selectorRules(STYLE_TEXT).find((r) => r.prelude === '.vibefit-overlay');
   assert.ok(rule, 'a bare .vibefit-overlay rule exists');
   assert.match(rule.body, /position:\s*fixed/, 'fixed to the viewport (the overlay layer has no transform)');
@@ -557,7 +1453,6 @@ test('style-text-pins-overlay-to-bottom-right', () => {
 });
 
 test('style-text-restores-pointer-events', () => {
-  assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
   const rules = selectorRules(STYLE_TEXT);
   const idx = rules.findIndex((r) => r.prelude.replace(/\s+/g, ' ') === '.vibefit-overlay, .vibefit-overlay *');
   assert.ok(idx >= 0, 'the pointer-events restore rule exists');
@@ -568,7 +1463,6 @@ test('style-text-restores-pointer-events', () => {
 });
 
 test('style-text-ports-prototype-spec', () => {
-  assert.equal(typeof STYLE_TEXT, 'string', 'client.js exposes STYLE_TEXT on __test');
   const css = STYLE_TEXT.replace(/\s+/g, ' ');
   for (const expected of [
     'border-radius: 24px',
@@ -587,8 +1481,16 @@ test('style-text-ports-prototype-spec', () => {
   }
 });
 
+test('style-text-reduces-motion-for-the-decorative-animations', () => {
+  const reduced = /@media \(prefers-reduced-motion: reduce\) \{([\s\S]*)\}\s*$/.exec(STYLE_TEXT);
+  assert.ok(reduced, 'the reduced-motion block closes the stylesheet');
+  for (const expected of ['.vibefit-halo', '.vibefit-spinner', '.vibefit-palm-icon', 'animation: none']) {
+    assert.ok(reduced[1].includes(expected), `reduced motion covers ${expected}`);
+  }
+});
+
 // Minimal DOM fake: a <head> that records appended children and an
-// getElementById that scans them (same shape the wiring tests use).
+// getElementById that scans them.
 function fakeDocument() {
   const makeElement = (tagName) => ({
     tagName: String(tagName).toUpperCase(),

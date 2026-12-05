@@ -1539,17 +1539,48 @@ test('create-initial-state-defaults-muted-visible-and-immutable', () => {
   assert.notEqual(s.record.completedByTier.light, record.completedByTier.light, 'each tier list is copied, not aliased');
 });
 
-test('current-step-index-boundaries', () => {
-  // v1 card rule (step2At/step3At), still what the renderer's card stack
-  // reads; the v2 switch points (introCues[].cardSwitchAtSec) are that
-  // renderer's migration, not the reducer's.
-  const e = { timeline: { step2At: 7, step3At: 14 } };
-  assert.equal(core.currentStepIndex(e, 0), 0);
-  assert.equal(core.currentStepIndex(e, 6.99), 0);
-  assert.equal(core.currentStepIndex(e, 7), 1);
-  assert.equal(core.currentStepIndex(e, 13.99), 1);
-  assert.equal(core.currentStepIndex(e, 14), 2);
-  assert.equal(core.currentStepIndex(e, 400), 2);
+test('intro-cue-index-boundaries', () => {
+  // v2 card rule: the onboarding card on screen is the latest introCue whose
+  // cardSwitchAtSec ≤ t (exactly at the switch point the new card is up).
+  // The v1 step2At/step3At timeline is no longer read at all (Task 3).
+  const e = {
+    timeline: { step2At: 7, step3At: 14 },
+    introCues: [
+      { step: 1, cardSwitchAtSec: 0, text: '一' },
+      { step: 2, cardSwitchAtSec: 7, text: '二' },
+      { step: 3, cardSwitchAtSec: 14, text: '三' },
+    ],
+  };
+  assert.equal(core.introCueIndex(e, 0), 0);
+  assert.equal(core.introCueIndex(e, 6.99), 0);
+  assert.equal(core.introCueIndex(e, 7), 1, 'exactly at cardSwitchAtSec the new card is up');
+  assert.equal(core.introCueIndex(e, 13.99), 1);
+  assert.equal(core.introCueIndex(e, 14), 2);
+  assert.equal(core.introCueIndex(e, 400), 2);
+  assert.equal(core.introCueIndex(e, -1), 0, 'before the first switch the first card is up');
+  assert.equal(core.introCueIndex(e, NaN), 0);
+  // a late first switch: the first card is shown from t=0, never "no card"
+  const late = { introCues: [
+    { step: 1, cardSwitchAtSec: 2, text: '一' },
+    { step: 2, cardSwitchAtSec: 9, text: '二' },
+  ] };
+  assert.equal(core.introCueIndex(late, 1.99), 0);
+  assert.equal(core.introCueIndex(late, 2), 0);
+  assert.equal(core.introCueIndex(late, 9), 1);
+  // the v1 step fields alone drive nothing
+  assert.equal(core.introCueIndex({ timeline: { step2At: 7, step3At: 14 } }, 100), 0);
+  assert.equal(core.introCueIndex({ introCues: [] }, 100), 0, 'no cues → 0 (the renderer shows no card)');
+  assert.equal(core.introCueIndex(null, 100), 0);
+  // the shipped library: every card is reachable exactly at its switch point
+  // and the switch points never fall inside the practice window
+  const library = JSON.parse(readFileSync(new URL('../data/exercises.json', import.meta.url), 'utf8'));
+  for (const item of library.exercises) {
+    item.introCues.forEach((cue, i) => {
+      assert.equal(core.introCueIndex(item, cue.cardSwitchAtSec), i, `${item.id} cue ${i} at cardSwitchAtSec`);
+      if (i > 0) assert.equal(core.introCueIndex(item, cue.cardSwitchAtSec - 1e-3), i - 1, `${item.id} cue ${i} −ε`);
+      assert.ok(cue.cardSwitchAtSec < item.timeline.practiceStartSec, `${item.id} cue ${i} switches before the practice`);
+    });
+  }
 });
 
 test('format-countdown-floors-at-zero', () => {
