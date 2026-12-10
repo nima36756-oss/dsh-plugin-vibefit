@@ -327,10 +327,11 @@ test('visual.type is legal; gif visuals carry a basename and peakFrameHint, svg_
 const sidedPhases = (ex) => ex.phases.filter((p) => 'side' in p);
 const firstSideOf = (ex) => sidedPhases(ex)[0]?.side ?? null;
 
-// What the shipped loops actually show at their locked pose (the frame after
-// the slowest transition nearest peakFrameHint = frame 4 of 12), read off the
-// frames as Chrome's ImageDecoder composes them — the only decode the overlay
-// ever shows (a PIL-style decode composes these GIFs' disposal differently):
+// What the shipped loops actually show at their locked pose (the authored
+// peakFrameHint 0.5 → frame 6 of 12, the clean 1s hold; the ghosted
+// motion-trail frame 4 is only the diff turn), read off the frames as
+// Chrome's ImageDecoder composes them — the only decode the overlay ever
+// shows (a PIL-style decode composes these GIFs' disposal differently):
 //   shoulder_1 (neck):  the figure faces the viewer, the head goes to the
 //                       IMAGE-left shoulder = the figure's RIGHT shoulder →
 //                       the figure's left neck is the lengthened one (the

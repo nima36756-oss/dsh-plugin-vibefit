@@ -280,6 +280,25 @@ test('plan-lock-continuous-motion-turns-at-the-slowest-frame', () => {
   assert.equal(plan.peakIdx, 10, 'the apex is the frame after the slowest transition');
 });
 
+test('plan-lock-prefers-the-authored-hint-over-a-ghosted-turn', () => {
+  const { planLock } = plannerClient.GifFramePlanner;
+  // The shipped 12-frame loops (shoulder_1 etc.) hold the clean peak pose at
+  // frame 6 for 1s; the motion-trail frames around it (the source art draws a
+  // ghosted head) make the diff "turn" land on frame 4. `visual.peakFrameHint`
+  // is 0.5 → round(0.5 · 11) = 6, and that authored prior must win.
+  const shoulder1 = [1918, 1233, 597, 596, 1238, 1789, 1845, 1182, 595, 598, 1284];
+  const plan = planLock(Float64Array.from(shoulder1), 12, 0.5);
+  assert.equal(plan.peakIdx, 6, 'the authored 0.5 hint frame, not the ghosted turn at 4');
+  assert.equal(plan.source, 'hint');
+  // A hint that agrees with the turn (within one frame) leaves the diff
+  // evidence in charge — the turn is still the pose.
+  const symmetric = new Float64Array(19);
+  for (let i = 0; i < symmetric.length; i++) symmetric[i] = 60 + (40 * Math.abs(i - 9)) / 9;
+  const agreed = planLock(symmetric, 20, 0.5);
+  assert.equal(agreed.peakIdx, 10);
+  assert.equal(agreed.source, 'turn');
+});
+
 test('plan-lock-fallbacks-never-throw', () => {
   const { planLock } = plannerClient.GifFramePlanner;
   assert.deepEqual(plain(planLock(new Float64Array(29), 30, 0.5)), { kind: 'unilateral', peakIdx: 15, split: null, source: 'prior' }, 'flat series → the prior');
@@ -324,6 +343,50 @@ test('current-frame-index-follows-v2-phases', () => {
   // no usable plan → frame 0, never NaN
   assert.equal(currentFrameIndex(null, neck, 30), 0);
   assert.equal(currentFrameIndex({}, neck, 30), 0);
+});
+
+// ── move easing: the pose lands on the beat, not ahead of it ──
+//
+// The voice says 慢慢到位 across the whole move phase. A cubic ease is ~73%
+// done at 35% of the phase, so the figure arrives while the voice is still
+// talking; these two tests pin the gradual sine instead.
+
+test('move-easing-reaches-peak-only-at-phase-end', () => {
+  const { phaseFrameIndex } = plannerClient;
+  assert.equal(typeof phaseFrameIndex, 'function', 'phaseFrameIndex is exposed for the easing contract');
+  const neck = byId('neck_side_stretch');
+  const move = neck.phases.find((phase) => phase.kind === 'move');
+  const plan = { kind: 'unilateral', peakIdx: 40, split: null, source: 'static' };
+  const span = move.endSec - move.startSec;
+  const at = (fraction) => phaseFrameIndex(plan, neck, move.startSec + span * fraction);
+  const samples = [0, 0.25, 0.5, 0.75, 1].map(at);
+
+  assert.equal(samples[0], 0, 'at 0% the figure is still on the rest frame');
+  assert.equal(samples[samples.length - 1], 40, 'at 100% it is exactly the peak frame');
+  for (let i = 1; i < samples.length; i++) {
+    assert.ok(samples[i] >= samples[i - 1], `the move never goes backwards (${samples})`);
+  }
+  for (const value of samples.slice(0, -1)) {
+    assert.ok(value < 40, `nothing short of the phase end is already at the peak (${samples})`);
+  }
+  // A cubic ease would be ~73% of the way here; the voice is still saying
+  // 慢慢到位, so the figure must still be visibly travelling.
+  assert.ok(at(0.35) < 40 * 0.5, `35% of the phase is still under half the travel (${at(0.35)} / 40)`);
+});
+
+test('move-midpoint-is-not-the-peak', () => {
+  const { phaseFrameIndex } = plannerClient;
+  const neck = byId('neck_side_stretch');
+  const move = neck.phases.find((phase) => phase.kind === 'move');
+  const plan = { kind: 'unilateral', peakIdx: 40, split: null, source: 'static' };
+  const rest = phaseFrameIndex(plan, neck, move.startSec);
+  const mid = phaseFrameIndex(plan, neck, (move.startSec + move.endSec) / 2);
+  const peak = phaseFrameIndex(plan, neck, move.endSec);
+
+  assert.equal(rest, 0, 'rest frame at the start');
+  assert.equal(peak, 40, 'peak at the end');
+  assert.ok(mid > rest && mid < peak, `the midpoint is strictly between rest and peak (${rest} < ${mid} < ${peak})`);
+  assert.equal(mid, 20, 'ease-in-out sine covers half the travel at the midpoint');
 });
 
 test('current-frame-index-raise-lower-and-isometric', () => {

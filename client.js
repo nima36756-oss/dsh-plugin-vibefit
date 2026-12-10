@@ -1187,8 +1187,10 @@ window.__ModuleLoader__.load({
      *      are poses; the run whose centre lies nearest the hint is the
      *      hold, its first frame the peak ('static');
      *   4. motion that never stops (an out-and-back loop) turns where it is
-     *      slowest: the local minimum nearest the hint, apex = the frame
-     *      after it ('turn').
+     *      slowest: the local minimum nearest the hint ('turn'); when that
+     *      turn disagrees with the authored hint by more than one frame, the
+     *      hint frame wins ('hint') — the diff analysis only locates a pose
+     *      it can trust, it never overrides a clear prior.
      *   `kind`/`split` keep analyze()'s bilateral/unilateral reading for
      *   diagnostics. The lock itself is ONE pose: both sets of a bilateral
      *   exercise share the GIF and the single hint the library carries.
@@ -1251,15 +1253,33 @@ window.__ModuleLoader__.load({
           turn = i;
         }
       }
-      plan.peakIdx = turn >= 0 ? Math.min(frames - 1, turn + 1) : Math.round(hintIdx);
-      plan.source = 'turn';
+      // Continuous motion with no static pose to snap to. The authored
+      // `visual.peakFrameHint` is the primary evidence here: on the shipped
+      // 12-frame loops the motion-trail frames (a ghosted head) make the diff
+      // "turn" land on frame 4, two frames before the asset's own 1s clean
+      // hold at round(0.5 · 11) = 6. When the hint and the turn agree (within
+      // one frame) the diff evidence wins; otherwise the hint does, and the
+      // turn is only the fallback when no usable hint was supplied.
+      const hinted = Math.round(hintIdx);
+      const turned = turn >= 0 ? Math.min(frames - 1, turn + 1) : null;
+      if (turned === null) {
+        plan.peakIdx = hinted;
+        plan.source = 'prior';
+        return plan;
+      }
+      const hintLeads = Number.isFinite(rawHint) && Math.abs(hinted - turned) > 1;
+      plan.peakIdx = hintLeads ? hinted : turned;
+      plan.source = hintLeads ? 'hint' : 'turn';
       return plan;
     }
 
     // How a phase kind moves the frame between the opening pose (0) and the
     // peak pose. Kinds without an entry (and unknown ones) hold the peak.
     const PHASE_FRAME_MOTION = {
-      move: 'in-cubic', // easeOut: fast out of the start, settling onto the peak
+      // 慢慢到位 is spoken across the WHOLE move phase: ease-in-out sine is
+      // still visibly travelling at 35% (a cubic ease is already ~73% done
+      // there, so the figure arrived while the voice was still talking).
+      move: 'in-sine',
       hold: 'peak',
       relax: 'out-sine',
       rest: 'zero',
@@ -1637,19 +1657,20 @@ window.__ModuleLoader__.load({
   white-space: nowrap;
 }
 
-/* ── media stage: h-40 → h-64 (L286, L1979, L2019) ── */
+/* ── media stage: ONE practice-size window from the first frame ──
+   The card used to open at 160px and grow at practiceStartSec; the user
+   asked for one card and one layout, so the stage is 256px in every phase
+   and the height never transitions. */
 .vibefit-media {
   position: relative;
   width: 100%;
-  height: 160px;
+  height: 256px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: #FFFFFF;
   overflow: hidden;
-  transition: height 0.3s ease;
 }
-.vibefit-media[data-phase="practice"] { height: 256px; }
 .vibefit-audio { display: none; }
 .vibefit-media-loading {
   position: absolute;
@@ -1854,48 +1875,73 @@ window.__ModuleLoader__.load({
 .vibefit-celebrate-text { font-size: 15px; font-weight: 600; color: #0F172A; line-height: 1.333; }
 .vibefit-celebrate-sub { margin-top: 4px; font-size: 12px; color: #64748B; line-height: 1.333; }
 
-/* ── onboarding panel (L348–392): one step bar per introCues[] card ── */
-.vibefit-onboarding { padding: 8px 20px 16px; background: #FFFFFF; }
-.vibefit-onboarding > * + * { margin-top: 12px; } /* space-y-3 */
-.vibefit-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
-.vibefit-step-bar { height: 4px; border-radius: 9999px; background: #F1F5F9; overflow: hidden; }
-.vibefit-step-fill { height: 100%; background: #0D9488; transition: width 0.1s ease; }
-.vibefit-step-label { margin-top: 4px; font-size: 10px; font-weight: 500; color: #94A3B8; }
-.vibefit-step[data-active="true"] .vibefit-step-label { font-weight: 600; color: #0F172A; }
-.vibefit-step-card {
-  min-height: 92px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  padding: 14px;
-  border-radius: 16px;
-  background: #F8FAFC;
-  border: 1px solid #F1F5F9;
+/* ── one-stage info strip: teaching ↔ doing swap inside a fixed box ──
+   The card keeps ONE layout from t=0: media at practice size, then this
+   92px border-box strip, then the progress hairline. Only the strip's
+   contents change at practiceStartSec, so the media and card never resize. */
+.vibefit-info-strip {
+  position: relative;
+  height: 92px;
+  box-sizing: border-box;
+  padding: 6px 20px 5px;
+  background: #FFFFFF;
+  border-top: 1px solid #F1F5F9;
+  overflow: hidden;
 }
-.vibefit-step-card > * + * { margin-top: 6px; } /* space-y-1.5 */
-.vibefit-step-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.vibefit-step-tag { font-size: 11px; font-weight: 600; color: #0F766E; white-space: nowrap; }
-.vibefit-step-mute-hint { font-size: 10px; color: #94A3B8; text-align: right; }
-.vibefit-step-text { font-size: 14px; font-weight: 600; color: #0F172A; line-height: 1.5; } /* one sentence per card */
-.vibefit-contraindication { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; line-height: 1.5; color: #B45309; }
-.vibefit-contraindication-tag { flex: none; padding: 0 6px; border-radius: 9999px; background: #FEF3C7; font-size: 10px; font-weight: 600; line-height: 16px; }
-.vibefit-onboarding-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 2px; font-size: 12px; }
-.vibefit-skip-hint { font-size: 11px; color: #94A3B8; font-variant-numeric: tabular-nums; }
+.vibefit-info-strip[data-mode="doing"] { display: flex; align-items: center; padding: 0; }
+.vibefit-teach { height: 100%; display: flex; flex-direction: column; gap: 2px; }
+.vibefit-teach-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 16px; }
+.vibefit-step-tag { font-size: 11px; font-weight: 600; line-height: 16px; color: #0F766E; white-space: nowrap; }
 .vibefit-skip {
   flex: none;
-  padding: 6px 12px;
-  border-radius: 12px;
-  background: #0F172A;
-  color: #FFFFFF;
-  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: transparent;
+  color: #0F766E;
+  font-size: 11px;
   font-weight: 500;
+  line-height: 16px;
   white-space: nowrap;
   transition: background-color 0.15s ease;
 }
-.vibefit-skip:hover { background: #1E293B; }
+.vibefit-skip:hover { background: #F0FDFA; }
+.vibefit-step-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+}
+.vibefit-step-text {
+  font-size: 13px;
+  font-weight: 600;
+  color: #0F172A;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.vibefit-step-detail {
+  margin-top: 1px;
+  font-size: 10.5px;
+  color: #64748B;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.vibefit-steps { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+.vibefit-step-bar { height: 3px; border-radius: 9999px; background: #F1F5F9; overflow: hidden; }
+.vibefit-step-fill { height: 100%; background: #0D9488; transition: width 0.1s ease; }
+.vibefit-step[data-active="true"] .vibefit-step-bar { background: #CCFBF1; }
+.vibefit-contraindication { display: flex; align-items: flex-start; gap: 6px; font-size: 10.5px; line-height: 14px; color: #B45309; }
+.vibefit-contraindication-tag { flex: none; padding: 0 5px; border-radius: 9999px; background: #FEF3C7; font-size: 9.5px; font-weight: 600; line-height: 14px; }
 
-/* ── practice HUD (L397–439) ── */
-.vibefit-practice { background: #FFFFFF; border-top: 1px solid #F1F5F9; }
+/* ── practice HUD (L397–439), now the strip's doing contents ── */
+.vibefit-practice { width: 100%; background: #FFFFFF; }
 .vibefit-practice-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; }
 .vibefit-practice-left { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
 .vibefit-countdown-group { display: flex; align-items: baseline; gap: 2px; }
@@ -2017,8 +2063,10 @@ window.__ModuleLoader__.load({
     // v2 — one timeline for text, picture and sound. Every second below is
     // `session.elapsedMs / 1000`, the audio clock: an ABSOLUTE timeline
     // second looked up in the library, never practice-relative.
-    //   - onboarding = tSec < timeline.practiceStartSec; the intro card on
-    //     screen is the latest introCue whose cardSwitchAtSec ≤ tSec;
+    //   - teaching = tSec < timeline.practiceStartSec; the cue on screen is
+    //     the latest introCue whose cardSwitchAtSec ≤ tSec. Teaching is a
+    //     CONTENT mode of the one fixed info strip, not a second card
+    //     layout: the media is practice-size from t=0 and never resizes;
     //   - the phase label, the set/rep badge and the picture read the
     //     phases[] element under tSec (phaseAt); the practice is over at
     //     timeline.bellDoneAtSec ("完成");
@@ -2037,8 +2085,8 @@ window.__ModuleLoader__.load({
     //     stretches one side of its figure is mirrored (visual.mirror, M60)
     //     while the badge names the other side.
     // The visual components are function components (they own effects:
-    // fetch → decode, SVG adoption, the rAF frame loop); the card head,
-    // onboarding panel and HUD stay plain vdom mirroring the v1 prototype.
+    // fetch → decode, SVG adoption, the rAF frame loop); the card head and
+    // both info-strip contents stay plain vdom mirroring the v1 prototype.
     // ═════════════════════════════════════════════════════════════════════
 
     const DEFAULT_STRINGS = {
@@ -2061,7 +2109,7 @@ window.__ModuleLoader__.load({
       previewSkip: '跳过',
       // practice card
       countdownHint: '后收起提示进入纯净跟练',
-      skip: '跳过要点，直接开始 →',
+      skip: '跳过要点',
       muteHintMuted: '默认静音 · 点右上角喇叭听女声讲解',
       muteHintUnmuted: '真人女声同步讲解中',
       gifLoading: '正在加载动作示范...',
@@ -2385,11 +2433,12 @@ window.__ModuleLoader__.load({
       );
     }
 
-    // ── practice card: head / media / onboarding / HUD / completion ──
+    // ── practice card: head / media / one info strip / completion ──
 
     // Card head (prototype L232–262): exercise title + posture badge,
-    // speaker + close on the right. Shared by onboarding, HUD and the
-    // completion overlay. v2 has no pain domain, so no domain pill.
+    // speaker + close on the right. Shared by teaching, doing and the
+    // completion overlay — the head never changes across the boundary.
+    // v2 has no pain domain, so no domain pill.
     function cardHeadDom(h, ex, record, s, handlers) {
       return h(
         'div',
@@ -3056,11 +3105,13 @@ window.__ModuleLoader__.load({
       return { component: RingVisual, kind: 'fallback', state: 'error' };
     }
 
-    // Media stage (prototype L286–343): 160px in onboarding → 256px in
-    // practice. (The hidden <audio> is NOT here: since v2 it is the overlay
-    // root's first child in every view, so the preview announcement and the
-    // skip cue play through the very element the practice uses.)
-    function mediaDom(h, ex, tSec, phase, s, handlers, view, stage, extras) {
+    // Media stage: one fixed practice-size window (256px) from t=0 — the
+    // teaching and doing phases share it, so the picture never jumps when the
+    // strip swaps at practiceStartSec. (The hidden <audio> is NOT here: since
+    // v2 it is the overlay root's first child in every view, so the preview
+    // announcement and the skip cue play through the very element the
+    // practice uses.)
+    function mediaDom(h, ex, tSec, phase, s, handlers, view, extras) {
       let visual;
       if (visualType(ex) === 'gif' && !canDecodeGif()) {
         visual = gifImgDom(h, ex, tSec, phase, s, handlers, view);
@@ -3070,7 +3121,7 @@ window.__ModuleLoader__.load({
       }
       return h(
         'div',
-        { className: 'vibefit-media', key: 'media', 'data-phase': stage, 'data-visual': visualType(ex) },
+        { className: 'vibefit-media', key: 'media', 'data-phase': 'practice', 'data-visual': visualType(ex) },
         visual,
         ...(extras || []),
       );
@@ -3142,61 +3193,80 @@ window.__ModuleLoader__.load({
 
     const pctText = (value) => `${value.toFixed(1)}%`;
 
-    // Stage 1 panel (prototype L348–392): one step bar per intro card, the
-    // active card (tag + mute hint / the sentence), the contraindication in
-    // small print, and the skip row.
-    function onboardingDom(h, ex, tSec, record, s, handlers) {
+    // One intro cue holds one sentence. The teaching strip reads it as a
+    // headline (the action before the first comma) plus a smaller detail (the
+    // qualifier after it), so the eye gets a hierarchy without inventing any
+    // copy; a sentence without a comma is all headline. CSS clamps the detail
+    // to two lines (and the headline to two) whatever the library ships.
+    function splitCueText(text) {
+      const value = typeof text === 'string' ? text.trim() : '';
+      const comma = value.indexOf('，');
+      if (comma <= 0 || comma >= value.length - 1) return { headline: value, detail: '' };
+      return { headline: value.slice(0, comma), detail: value.slice(comma + 1) };
+    }
+
+    // Stage 1 contents of the one info strip (teaching, t < practiceStartSec):
+    // the active intro cue as tag + headline + detail, one thin progress bar
+    // per cue (filled across its own cardSwitchAtSec window), the
+    // contraindication in small print and a compact 「跳过要点」 text button.
+    function teachingStripDom(h, ex, tSec, s, handlers) {
       const cues = Array.isArray(ex.introCues) ? ex.introCues : [];
       const active = introCueIndex(ex, tSec);
       const fills = stepFills(ex, tSec);
       const cue = cues[active];
-      const startSec = Number(ex?.timeline?.practiceStartSec);
-      const remain = Math.max(1, Math.ceil((Number.isFinite(startSec) ? startSec : tSec + 1) - tSec));
+      const { headline, detail } = splitCueText(cue?.text);
       const contraindication = typeof ex.contraindication === 'string' ? ex.contraindication : '';
       return h(
         'div',
-        { className: 'vibefit-onboarding', key: 'onboarding' },
+        { className: 'vibefit-teach', key: 'teach' },
+        h(
+          'div',
+          { className: 'vibefit-teach-head', key: 'teach-head' },
+          cues.length > 0
+            ? h('span', { className: 'vibefit-step-tag', key: 'tag' }, `第 ${active + 1} / ${cues.length} 步`)
+            : h('span', { className: 'vibefit-step-tag', key: 'tag' }, s.immersing),
+          h('button', { className: 'vibefit-skip', type: 'button', key: 'skip', onClick: () => handlers.onSkip?.() }, s.skip),
+        ),
+        h(
+          'div',
+          { className: 'vibefit-step-card', key: 'cue' },
+          h('div', { className: 'vibefit-step-text' }, headline),
+          detail ? h('div', { className: 'vibefit-step-detail' }, detail) : null,
+        ),
         cues.length > 0
           ? h(
               'div',
-              { className: 'vibefit-steps' },
+              { className: 'vibefit-steps', key: 'steps' },
               ...fills.map((fill, index) =>
                 h(
                   'div',
                   { className: 'vibefit-step', 'data-active': index === active ? 'true' : 'false', key: index },
                   h('div', { className: 'vibefit-step-bar' }, h('div', { className: 'vibefit-step-fill', style: { width: pctText(fill) } })),
-                  h('div', { className: 'vibefit-step-label' }, `第 ${index + 1} 步`),
                 ),
               ),
             )
           : null,
-        h(
-          'div',
-          { className: 'vibefit-step-card' },
-          cues.length > 0
-            ? h(
-                'div',
-                { className: 'vibefit-step-card-head' },
-                h('span', { className: 'vibefit-step-tag' }, `${active + 1} / ${cues.length}`),
-                h('span', { className: 'vibefit-step-mute-hint' }, record.isMuted ? s.muteHintMuted : s.muteHintUnmuted),
-              )
-            : h('span', { className: 'vibefit-step-mute-hint' }, record.isMuted ? s.muteHintMuted : s.muteHintUnmuted),
-          h('div', { className: 'vibefit-step-text' }, cue?.text ?? ''),
-        ),
         contraindication
           ? h(
               'div',
-              { className: 'vibefit-contraindication' },
+              { className: 'vibefit-contraindication', key: 'contra' },
               h('span', { className: 'vibefit-contraindication-tag' }, s.contraindicationTag),
               contraindication,
             )
           : null,
-        h(
-          'div',
-          { className: 'vibefit-onboarding-foot' },
-          h('span', { className: 'vibefit-skip-hint' }, `${remain}s ${s.countdownHint}`),
-          h('button', { className: 'vibefit-skip', type: 'button', onClick: () => handlers.onSkip?.() }, s.skip),
-        ),
+      );
+    }
+
+    // The one strip under the media (fixed 92px, CSS-fixed): teaching before
+    // practiceStartSec, the HUD after it. Only data-mode and the contents
+    // change — the card box, the media and the progress bar never move.
+    function infoStripDom(h, ex, tSec, phase, s, handlers, view) {
+      const startSec = Number(ex?.timeline?.practiceStartSec);
+      const teaching = !(Number.isFinite(startSec) && tSec >= startSec);
+      return h(
+        'div',
+        { className: 'vibefit-info-strip', key: 'info-strip', 'data-mode': teaching ? 'teaching' : 'doing' },
+        teaching ? teachingStripDom(h, ex, tSec, s, handlers) : practiceHudDom(h, ex, tSec, phase, s, handlers, view),
       );
     }
 
@@ -3208,17 +3278,14 @@ window.__ModuleLoader__.load({
       return Math.max(0, Math.ceil(left - 1e-9));
     };
 
-    // Stage 2 HUD (prototype L397–439): big countdown + phase pill + set/rep
-    // badge, the ? peek button, and the edge-to-edge hairline progress bar
-    // across the practice window (practiceStartSec → bellDoneAtSec).
+    // Doing contents of the one info strip: big countdown + phase pill +
+    // set/rep badge and the ? peek button. The progress hairline lives below
+    // the strip in BOTH modes, so the strip height never changes.
     function practiceHudDom(h, ex, tSec, phase, s, handlers, view) {
-      const startSec = Number(ex?.timeline?.practiceStartSec);
       const endSec = Number(ex?.timeline?.bellDoneAtSec);
       const done = !phase && Number.isFinite(endSec) && tSec >= endSec;
       const label = phase ? phaseLabel(ex, phase) : done ? s.phaseDone : '';
       const kind = phase ? String(phase.kind ?? '') : done ? 'done' : '';
-      const span = Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec ? endSec - startSec : 1;
-      const progress = Math.min(100, Math.max(0, ((tSec - startSec) / span) * 100));
       const badge = phase ? progressLabel(ex, phase) || s.immersing : '';
       const peekOpen = !!view?.peekOpen;
       return h(
@@ -3259,8 +3326,18 @@ window.__ModuleLoader__.load({
             ),
           ),
         ),
-        h('div', { className: 'vibefit-progress' }, h('div', { className: 'vibefit-progress-fill', style: { width: pctText(progress) } })),
       );
+    }
+
+    // The edge-to-edge hairline under the strip, across the practice window
+    // (practiceStartSec → bellDoneAtSec). Always rendered: 0% while teaching,
+    // so adding it never resizes the card at the boundary.
+    function progressDom(h, ex, tSec) {
+      const startSec = Number(ex?.timeline?.practiceStartSec);
+      const endSec = Number(ex?.timeline?.bellDoneAtSec);
+      const span = Number.isFinite(startSec) && Number.isFinite(endSec) && endSec > startSec ? endSec - startSec : 1;
+      const progress = Math.min(100, Math.max(0, ((tSec - startSec) / span) * 100));
+      return h('div', { className: 'vibefit-progress', key: 'progress' }, h('div', { className: 'vibefit-progress-fill', style: { width: pctText(progress) } }));
     }
 
     // Completion overlay (prototype L336–342 + markCurrentDomainCompleted
@@ -3334,16 +3411,19 @@ window.__ModuleLoader__.load({
         if (ex) {
           const tSec = (Number(session.elapsedMs) || 0) / 1000;
           const startSec = Number(ex?.timeline?.practiceStartSec);
-          const onboarding = viewMode === 'practice' && !(Number.isFinite(startSec) && tSec >= startSec);
-          const peekOpen = viewMode === 'practice' && !onboarding && !!view?.peekOpen;
+          // Teaching is only a CONTENT mode of the one strip: the media, the
+          // card box and the progress hairline are identical on both sides.
+          const teaching = viewMode === 'practice' && !(Number.isFinite(startSec) && tSec >= startSec);
+          const peekOpen = viewMode === 'practice' && !teaching && !!view?.peekOpen;
           const phase = phaseAt(ex, tSec);
           const extras = [];
           if (viewMode === 'celebrating') extras.push(celebratingDom(h, ex, doneCount, total, s));
           else if (peekOpen) extras.push(peekDom(h, ex, s, handlers));
           body = [
             cardHeadDom(h, ex, record, s, handlers),
-            mediaDom(h, ex, tSec, phase, s, handlers, view, onboarding ? 'onboarding' : 'practice', extras),
-            onboarding ? onboardingDom(h, ex, tSec, record, s, handlers) : practiceHudDom(h, ex, tSec, phase, s, handlers, { peekOpen }),
+            mediaDom(h, ex, tSec, phase, s, handlers, view, extras),
+            infoStripDom(h, ex, tSec, phase, s, handlers, { peekOpen }),
+            progressDom(h, ex, tSec),
           ];
         }
       } else {
@@ -3698,6 +3778,7 @@ window.__ModuleLoader__.load({
         introCueIndex,
         formatCountdown,
         phaseAt,
+        phaseFrameIndex,
         phaseLabel,
         setLabel,
         progressLabel,

@@ -904,10 +904,170 @@ test('practice-card-head-shows-title-posture-mute-close', () => {
 // onboarding: intro cards switch at cardSwitchAtSec, contraindication
 // ═════════════════════════════════════════════════════════════════════════
 
+// ═════════════════════════════════════════════════════════════════════════
+// single-stage practice card: media at practice size from t=0, one fixed
+// info strip that swaps teaching ↔ doing content in place
+// ═════════════════════════════════════════════════════════════════════════
+
+test('single-stage-card-has-the-same-layout-across-the-boundary', () => {
+  const neck = byId('neck_side_stretch');
+  const boundary = neck.timeline.practiceStartSec;
+  const before = markup(practice('neck_side_stretch', boundary - 0.5));
+  const after = markup(practice('neck_side_stretch', boundary + 0.5));
+
+  // exactly one media stage in both, with the same class modifier / no
+  // inline size: the boundary only changes the strip's contents.
+  for (const [label, html] of [
+    ['teaching', before],
+    ['doing', after],
+  ]) {
+    const media = markupEls(html, 'vibefit-media');
+    assert.equal(media.length, 1, `${label}: exactly one media stage`);
+    assert.equal(media[0].attrs.class, 'vibefit-media', `${label}: no onboarding modifier`);
+    assert.equal(media[0].attrs.style, undefined, `${label}: no inline height`);
+    assert.equal(media[0].attrs['data-phase'], 'practice', `${label}: the practice stage from the first frame`);
+  }
+  assert.deepEqual(
+    markupEls(before, 'vibefit-media')[0].attrs,
+    markupEls(after, 'vibefit-media')[0].attrs,
+    'the media stage attributes are identical across the boundary',
+  );
+
+  // the overlay root is the same box on both sides
+  const rootBefore = markupEls(before, 'vibefit-overlay')[0];
+  const rootAfter = markupEls(after, 'vibefit-overlay')[0];
+  assert.equal(rootBefore.attrs.class, rootAfter.attrs.class, 'the overlay classes are identical');
+  assert.equal(rootBefore.attrs['data-view'], 'practice');
+  assert.equal(rootAfter.attrs['data-view'], 'practice');
+
+  // one info strip, same class box in both modes — only data-mode differs
+  const stripBefore = markupEls(before, 'vibefit-info-strip');
+  const stripAfter = markupEls(after, 'vibefit-info-strip');
+  assert.equal(stripBefore.length, 1, 'teaching: exactly one info strip');
+  assert.equal(stripAfter.length, 1, 'doing: exactly one info strip');
+  assert.equal(stripBefore[0].attrs.class, stripAfter[0].attrs.class, 'the strip box is the same element/class');
+  assert.equal(stripBefore[0].attrs['data-mode'], 'teaching');
+  assert.equal(stripAfter[0].attrs['data-mode'], 'doing');
+
+  // card order: head → media → info strip → progress, in both modes
+  for (const [label, html] of [
+    ['teaching', before],
+    ['doing', after],
+  ]) {
+    const at = (name) => html.indexOf(`class="vibefit-${name}`);
+    assert.ok(at('card-head') >= 0, `${label}: card head`);
+    assert.ok(at('card-head') < at('media'), `${label}: media after the head`);
+    assert.ok(at('media') < at('info-strip'), `${label}: info strip after the media`);
+    assert.ok(at('info-strip') < at('progress'), `${label}: progress after the strip`);
+  }
+
+  // outer size: the CSS gives every row a fixed height, so swapping the strip
+  // contents cannot change the card height. The media never animates at the
+  // old boundary and the strip is one 92px border-box.
+  const rules = selectorRules(STYLE_TEXT);
+  const mediaRule = rules.find((rule) => rule.prelude === '.vibefit-media');
+  assert.match(mediaRule.body, /height:\s*256px/, 'one fixed practice media height');
+  assert.equal(
+    rules.some((rule) => /\.vibefit-media\[data-phase/.test(rule.prelude)),
+    false,
+    'no per-stage media height modifier',
+  );
+  assert.equal(
+    rules.some((rule) => /\.vibefit-media(?:\[[^\]]*\])?\s*$/.test(rule.prelude.trim()) && /transition:\s*height/.test(rule.body)),
+    false,
+    'the media height never transitions (nothing jumps at practiceStartSec)',
+  );
+  const stripRule = rules.find((rule) => rule.prelude === '.vibefit-info-strip');
+  assert.ok(stripRule, 'the info strip has its own rule');
+  assert.match(stripRule.body, /height:\s*92px/, 'one fixed ~92px strip');
+  assert.match(stripRule.body, /box-sizing:\s*border-box/, 'border-box keeps the outer 92px');
+});
+
+test('teaching-strip-shows-cue-steps-and-skip', () => {
+  const neck = byId('neck_side_stretch');
+  const t = neck.introCues[0].cardSwitchAtSec + 1; // inside cue 1
+  const html = markup(practice('neck_side_stretch', t));
+
+  const strip = markupEls(html, 'vibefit-info-strip');
+  assert.equal(strip.length, 1);
+  assert.equal(strip[0].attrs['data-mode'], 'teaching');
+  assert.ok(markupEls(html, 'vibefit-teach').length === 1, 'teaching contents in the strip');
+
+  // the current intro cue: tag line, headline, still-running detail
+  assert.equal(markupEls(html, 'vibefit-step-tag')[0].inner, '第 1 / 3 步');
+  const cue = neck.introCues[0];
+  const headline = markupEls(html, 'vibefit-step-text')[0].inner;
+  const detail = markupEls(html, 'vibefit-step-detail')[0]?.inner ?? '';
+  assert.equal(detail ? `${headline}，${detail}` : headline, cue.text, 'headline + detail is exactly the cue sentence');
+
+  // one thin bar per cue, filled from its own cardSwitchAtSec window
+  const bars = markupEls(html, 'vibefit-step');
+  assert.equal(bars.length, neck.introCues.length, 'one step bar per intro cue');
+  assert.deepEqual(bars.map((bar) => bar.attrs['data-active']), ['true', 'false', 'false']);
+  const window = neck.introCues[1].cardSwitchAtSec - neck.introCues[0].cardSwitchAtSec;
+  const expected = (((t - neck.introCues[0].cardSwitchAtSec) / window) * 100).toFixed(1);
+  assert.match(bars[0].inner, new RegExp(`width:${expected.replace('.', '\\.')}%`), 'the active bar is coloured by its window');
+  assert.match(bars[1].inner, /width:0\.0%/);
+  assert.match(bars[2].inner, /width:0\.0%/);
+
+  // compact skip text button inside the strip; it routes to onSkip
+  const skip = markupEls(html, 'vibefit-skip');
+  assert.equal(skip.length, 1);
+  assert.equal(skip[0].tag, 'button');
+  assert.equal(skip[0].inner, '跳过要点');
+  let skipped = 0;
+  const wired = tree(practice('neck_side_stretch', t), {}, { onSkip: () => (skipped += 1) });
+  nodesWithClass(wired, 'vibefit-skip')[0].props.onClick();
+  assert.equal(skipped, 1);
+
+  // the contraindication stays visible, one small line, inside the strip
+  const contra = markupEls(html, 'vibefit-contraindication');
+  assert.equal(contra.length, 1);
+  assert.equal(stripTags(contra[0].inner), `禁忌${neck.contraindication}`);
+  assert.ok(strip[0].inner.includes('vibefit-contraindication'), 'inside the teaching strip');
+
+  // the exercise animation keeps playing behind the text
+  assert.equal(markupEls(html, 'vibefit-media').length, 1, 'the media is still full-size and mounted');
+  assert.equal(markupEls(html, 'vibefit-gif').length, 1, 'the GIF visual is still there while teaching');
+});
+
+test('doing-strip-shows-countdown-and-phase', () => {
+  const neck = byId('neck_side_stretch');
+  const html = markup(practice('neck_side_stretch', 35)); // hold, set 1
+
+  const strip = markupEls(html, 'vibefit-info-strip');
+  assert.equal(strip.length, 1);
+  assert.equal(strip[0].attrs['data-mode'], 'doing');
+  assert.equal(markupEls(html, 'vibefit-teach').length, 0, 'no teaching contents');
+
+  // big tabular countdown + phase pill + set/rep badge
+  assert.equal(markupEls(html, 'vibefit-countdown')[0].inner, '43', 'ceil(77.29 − 35)');
+  assert.equal(markupEls(html, 'vibefit-countdown-unit')[0].inner, 's');
+  assert.equal(markupEls(html, 'vibefit-phase-label')[0].inner, '定格保持');
+  assert.equal(markupEls(html, 'vibefit-phase-label')[0].attrs['data-kind'], 'hold');
+  assert.equal(markupEls(html, 'vibefit-rep-badge')[0].inner, '左 · 1/2');
+
+  // the ? peek stays available in the doing phase
+  const help = markupEls(html, 'vibefit-help');
+  assert.equal(help.length, 1);
+  assert.equal(help[0].attrs.title, '查看动作要点');
+  assert.equal(help[0].attrs['data-open'], 'false');
+
+  // the progress bar still spans the practice window, below the strip
+  assert.match(markupEls(html, 'vibefit-progress-fill')[0].attrs.style, /width:23\.8%/);
+});
+
 test('intro-card-switches-at-card-switch-at', () => {
   const neck = byId('neck_side_stretch');
   const [c1, c2, c3] = neck.introCues;
-  const cardText = (tSec) => stripTags(markupEls(markup(practice('neck_side_stretch', tSec)), 'vibefit-step-text')[0].inner);
+  // The strip renders one cue as headline + detail (split at its first
+  // comma); together they are exactly the cue sentence.
+  const cardText = (tSec) => {
+    const html = markup(practice('neck_side_stretch', tSec));
+    const headline = stripTags(markupEls(html, 'vibefit-step-text')[0].inner);
+    const detail = markupEls(html, 'vibefit-step-detail')[0];
+    return detail ? `${headline}，${stripTags(detail.inner)}` : headline;
+  };
   assert.equal(cardText(0), c1.text, 'the first card is up from t=0');
   assert.equal(cardText(c2.cardSwitchAtSec - 0.001), c1.text, 'one tick before the switch point');
   assert.equal(cardText(c2.cardSwitchAtSec), c2.text, 'exactly at cardSwitchAtSec the new card is up');
@@ -928,48 +1088,41 @@ test('intro-card-switches-at-card-switch-at', () => {
   const lastWindow = neck.timeline.practiceStartSec - c3.cardSwitchAtSec;
   assert.equal(fills(c3.cardSwitchAtSec + lastWindow / 2)[2], '50.0%', 'card 3 fills up to practiceStartSec');
   assert.equal(fills(neck.timeline.practiceStartSec - 0.001)[2], '100.0%');
-  assert.deepEqual(
-    markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-step-label').map((el) => el.inner),
-    ['第 1 步', '第 2 步', '第 3 步'],
-  );
-  // tag counts the cards, the skip hint counts down to practiceStartSec
-  assert.equal(markupEls(markup(practice('neck_side_stretch', c2.cardSwitchAtSec)), 'vibefit-step-tag')[0].inner, '2 / 3');
-  assert.equal(markupEls(markup(practice('walk_break', 7)), 'vibefit-step-tag')[0].inner, '2 / 2');
-  assert.equal(markupEls(markup(practice('neck_side_stretch', 12.8)), 'vibefit-skip-hint')[0].inner, '9s 后收起提示进入纯净跟练', 'ceil(21.79 − 12.8) = 9');
-  assert.equal(markupEls(markup(practice('neck_side_stretch', 0)), 'vibefit-skip-hint')[0].inner, '22s 后收起提示进入纯净跟练');
-  assert.equal(markupEls(markup(practice('walk_break', 10.5)), 'vibefit-skip-hint')[0].inner, '2s 后收起提示进入纯净跟练', 'ceil(11.93 − 10.5)');
-  assert.equal(markupEls(markup(practice('neck_side_stretch', 21.7)), 'vibefit-skip-hint')[0].inner, '1s 后收起提示进入纯净跟练', 'never 0s');
+  // the tag counts the cards (the old three-line step labels are gone)
+  assert.equal(markupEls(markup(practice('neck_side_stretch', c2.cardSwitchAtSec)), 'vibefit-step-tag')[0].inner, '第 2 / 3 步');
+  assert.equal(markupEls(markup(practice('walk_break', 7)), 'vibefit-step-tag')[0].inner, '第 2 / 2 步');
   // two cards only → two bars
   assert.equal(markupEls(markup(practice('walk_break', 3)), 'vibefit-step').length, 2);
-  // mute hint follows the record
-  assert.equal(markupEls(markup(practice('neck_side_stretch', 3, { isMuted: false })), 'vibefit-step-mute-hint')[0].inner, '真人女声同步讲解中');
-  assert.equal(markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-step-mute-hint')[0].inner, '默认静音 · 点右上角喇叭听女声讲解');
-  // the practice begins → no onboarding panel, no skip button
+  // the practice begins → the same card swaps the strip to the doing contents
   const live = markup(practice('neck_side_stretch', neck.timeline.practiceStartSec));
-  assert.equal(markupEls(live, 'vibefit-onboarding').length, 0);
+  assert.equal(markupEls(live, 'vibefit-teach').length, 0, 'no teaching contents once practicing');
+  assert.equal(markupEls(live, 'vibefit-info-strip')[0].attrs['data-mode'], 'doing', 'the one strip switches mode');
   assert.ok(!live.includes('跳过要点'));
   assert.ok(!live.includes(c3.text), 'intro text is gone once practicing');
-  assert.equal(markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-media')[0].attrs['data-phase'], 'onboarding', 'short stage');
-  assert.equal(markupEls(live, 'vibefit-media')[0].attrs['data-phase'], 'practice', 'tall stage');
+  // the media stage is the SAME practice-size window on both sides
+  const teachingMedia = markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-media')[0];
+  const liveMedia = markupEls(live, 'vibefit-media')[0];
+  assert.equal(teachingMedia.attrs['data-phase'], 'practice', 'full-size stage from t=0');
+  assert.equal(liveMedia.attrs['data-phase'], 'practice', 'and it never switches');
+  assert.equal(teachingMedia.attrs.class, liveMedia.attrs.class, 'no onboarding modifier');
   // the skip button routes to the handler
   let skipped = 0;
   const wired = tree(practice('neck_side_stretch', 3), {}, { onSkip: () => (skipped += 1) });
   assert.equal(skipped, 0, 'rendering skips nothing');
   nodesWithClass(wired, 'vibefit-skip')[0].props.onClick();
   assert.equal(skipped, 1);
-  assert.equal(markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-skip')[0].inner, '跳过要点，直接开始 →');
+  assert.equal(markupEls(markup(practice('neck_side_stretch', 3)), 'vibefit-skip')[0].inner, '跳过要点');
 });
 
 test('contraindication-shown-in-onboarding-and-peek', () => {
   const palm = byId('palm_warm');
-  // onboarding card: small print at the bottom
+  // teaching strip: small print at the bottom of the one info strip
   const html = markup(practice('palm_warm', 5));
   const contra = markupEls(html, 'vibefit-contraindication');
-  assert.equal(contra.length, 1, 'one contraindication line on the onboarding panel');
+  assert.equal(contra.length, 1, 'one contraindication line in the teaching strip');
   assert.equal(stripTags(contra[0].inner), `禁忌${palm.contraindication}`);
-  assert.ok(html.indexOf('vibefit-step-card') < html.indexOf('vibefit-contraindication'), 'below the step card');
-  assert.ok(html.indexOf('vibefit-contraindication') < html.indexOf('vibefit-onboarding-foot'), 'above the skip row');
-  assert.ok(markupEls(html, 'vibefit-onboarding')[0].inner.includes('vibefit-contraindication'));
+  assert.ok(html.indexOf('vibefit-step-card') < html.indexOf('vibefit-contraindication'), 'below the cue card');
+  assert.ok(markupEls(html, 'vibefit-info-strip')[0].inner.includes('vibefit-contraindication'), 'inside the info strip');
   assert.equal(markupEls(html, 'vibefit-contraindication-tag')[0].inner, '禁忌');
   // the ? peek lists it too
   const peek = markup(practice('palm_warm', 30), { peekOpen: true });
@@ -977,7 +1130,7 @@ test('contraindication-shown-in-onboarding-and-peek', () => {
   assert.equal(peekContra.length, 1);
   assert.equal(stripTags(peekContra[0].inner), `禁忌${palm.contraindication}`);
   assert.ok(markupEls(peek, 'vibefit-peek')[0].inner.includes('vibefit-peek-contra'), 'inside the popover');
-  // every exercise carries one, and it is on every onboarding card
+  // every exercise carries one, and it is on every teaching card
   for (const ex of LIB.exercises) {
     assert.equal(stripTags(markupEls(markup(practice(ex.id, 1)), 'vibefit-contraindication')[0].inner), `禁忌${ex.contraindication}`, ex.id);
   }
@@ -1102,7 +1255,10 @@ test('gif-visual-mounts-canvas-when-decoder-available', async () => {
   assert.equal(canvas.ctx.draws.length, 2);
   const moving = canvas.ctx.draws[1].index;
   assert.ok(moving > 0 && moving < 15, `move mid-phase shows an in-between frame (${moving})`);
-  env.render(state, {}, clock(23.5));
+  // later in move: still travelling, but closer to the peak. (24.5, not the
+  // half-way frame: with ease-in-out sine the mid-phase frame is 7, the same
+  // frame relax returns to, and the loop correctly does not redraw it.)
+  env.render(state, {}, clock(24.5));
   env.stepFrames(1);
   assert.ok(canvas.ctx.draws[2].index > moving && canvas.ctx.draws[2].index < 15, 'later in move → closer to the peak');
   // relax → back down; rest → the opening frame
@@ -1112,11 +1268,13 @@ test('gif-visual-mounts-canvas-when-decoder-available', async () => {
   env.render(state, {}, clock(48));
   env.stepFrames(1);
   assert.equal(canvas.ctx.draws[4].index, 0, 'rest keeps the opening frame');
-  // sub-tick resolution: the audio clock moves the picture between 250ms ticks
-  env.render(state, {}, clock(22.9));
+  // sub-tick resolution: the audio clock moves the picture between 250ms
+  // ticks. Sample near the middle of 慢慢到位, where the gradual sine is
+  // actually moving (50ms at the start of a 3.45s phase is under a frame).
+  env.render(state, {}, clock(23.47));
   env.stepFrames(1);
   const before = canvas.ctx.draws.length;
-  env.render(state, {}, clock(22.9 + 0.05));
+  env.render(state, {}, clock(23.47 + 0.05));
   env.stepFrames(1);
   assert.equal(canvas.ctx.draws.length, before + 1, '50ms of clock advanced the frame');
   // no clock (the preview shell): the render-time tSec is used
