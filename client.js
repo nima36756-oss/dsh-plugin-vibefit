@@ -147,7 +147,7 @@ window.__ModuleLoader__.load({
       const stored = rekeyForward(normalized, todayKey) ?? normalized;
       return {
         viewMode: 'pill', // 'pill' | 'hub' | 'preview' | 'practice' | 'celebrating'
-        record: stored, // persisted host envelope {version, dayKey, completedByTier (completion log), lastBreakEndAt, isMuted}
+        record: stored, // persisted host envelope {version, dayKey, completedByTier (completion log), lastBreakEndAt (trigger of the current 30-min cooldown), isMuted}
         data: null, // exercises library, set by hydrate
         visible: true,
         running: false, // any session running (wiring consolidates the map)
@@ -275,16 +275,16 @@ window.__ModuleLoader__.load({
 
     // The break is over (the celebration ended, or the finished card was
     // closed): append the exercise to its tier's completion log — every
-    // finished break is one entry, a re-do included (R18) — stamp when the
-    // break ended (the interval is measured from here, the pill return, not
-    // from the hold's last second) and release the session. One-shot by
+    // finished break is one entry, a re-do included (R18) — and release the
+    // session. The 30-minute interval is NOT touched here: its clock starts
+    // when the break is triggered (the automatic preview shown, or a manual
+    // Hub start), whether or not the break is ever finished. One-shot by
     // construction: with the session gone a second call no-ops.
     function finishBreak(s, effects, now) {
       const session = s.session;
       if (!session || !session.credited) return false;
       const ex = findExercise(s.data, session.id);
       if (TIER_ORDER.includes(ex?.tier)) s.record.completedByTier[ex.tier].push(session.id);
-      s.record.lastBreakEndAt = now;
       s.session = null;
       effects.push({ to: 'store', op: 'put', record: cloneRecord(s.record) });
       return true;
@@ -461,12 +461,22 @@ window.__ModuleLoader__.load({
 
         case 'start': {
           // Manual hub start: gated by neither quota nor the break interval
-          // (AC-7, AC-v2-2), also consumes the turn lock so the same turn
-          // cannot re-pop right after. The completion card may still be up —
-          // the finished break is committed before its session is replaced.
+          // (AC-7, AC-v2-2). It IS a trigger though: it opens the practice
+          // card, so it starts/refreshes the same 30-minute cooldown as the
+          // automatic preview. The completion card may still be up — the
+          // finished break is committed first, and this start's timestamp is
+          // folded into that same put instead of emitting a second one.
           const ex = findExercise(s.data, event.id);
           if (!ex) break;
-          if (s.viewMode === 'celebrating') finishBreak(s, effects, now);
+          let finishedPut = null;
+          if (s.viewMode === 'celebrating') {
+            const before = effects.length;
+            if (finishBreak(s, effects, now)) finishedPut = effects[before] ?? null;
+          }
+          const cooldownMoved = s.record.lastBreakEndAt !== now;
+          s.record.lastBreakEndAt = now;
+          if (finishedPut) finishedPut.record = cloneRecord(s.record);
+          else if (cooldownMoved) effects.push({ to: 'store', op: 'put', record: cloneRecord(s.record) });
           s.triggeredThisTurn = true;
           startPractice(s, effects, event.id);
           break;
@@ -556,8 +566,9 @@ window.__ModuleLoader__.load({
             // The FIRST automatic prompt needs 30 minutes of this DSH page's
             // life: `lastBreakEndAt` starts at 0, so gating on it alone let
             // the very first tick pop 远眺 a minute after launch. After a
-            // break, the later stamp is the anchor (bootAt is per-launch and
-            // is never persisted).
+            // trigger, the stamp made when the break was triggered (preview or
+            // manual Hub start) is the anchor — finished or not (bootAt is
+            // per-launch and is never persisted).
             now - Math.max(s.record.lastBreakEndAt, Number.isFinite(s.bootAt) ? s.bootAt : now) >= intervalMs
           ) {
             const id = pickUnfinished(s, s.data, random);
@@ -566,6 +577,12 @@ window.__ModuleLoader__.load({
               s.triggeredThisTurn = true;
               s.viewMode = 'preview';
               s.preview = { id, remainingMs: previewSec * 1000 };
+              // The 30-minute cooldown starts here, at the trigger: it runs
+              // whether the preview is dismissed, the practice is abandoned,
+              // or the break is finished. Persisting the stamp now means a
+              // restart cannot forget it.
+              s.record.lastBreakEndAt = now;
+              effects.push({ to: 'store', op: 'put', record: cloneRecord(s.record) });
             }
           }
           break;
