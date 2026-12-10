@@ -59,5 +59,14 @@
   "devDependencies": {
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nima36756-oss/dsh-plugin-vibefit.git"
+  },
+  "homepage": "https://github.com/nima36756-oss/dsh-plugin-vibefit#readme",
+  "bugs": {
+    "url": "https://github.com/nima36756-oss/dsh-plugin-vibefit/issues"
+  },
+  "author": "nima36756-oss"
 }
