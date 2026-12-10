@@ -1125,7 +1125,7 @@ function mountAudioHarness(env, commitReact, ctx, audio) {
 }
 
 // Unmuted overlay taken from the pill into a running practice.
-async function startUnmutedPractice() {
+async function startUnmutedPractice(audio = makeFakeAudio()) {
   const commitReact = makeCommittingReact();
   const env = freshClient(
     { onStateGet: () => okJson({ version: 2, dayKey: DAY_KEY, completedByTier: { light: [], medium: [], heavy: [] }, lastBreakEndAt: 0, isMuted: false }) },
@@ -1134,7 +1134,6 @@ async function startUnmutedPractice() {
   const ctx = makeCtx({ sessionStatus: makeSessionStatus() });
   env.client.apply(ctx);
   await settle(); // library hydrated
-  const audio = makeFakeAudio();
   const ui = mountAudioHarness(env, commitReact, ctx, audio);
   ui.render();
   assert.equal(ui.viewMode(), 'pill');
@@ -1214,6 +1213,32 @@ test('skip-seeks-the-audio-once-through-the-ui-seek-effect', async () => {
   ui.step(0.25);
   assert.ok(Math.abs(ui.session().elapsedMs - 19900) < 1e-6, `slaved after the skip; got ${ui.session().elapsedMs}`);
   assert.equal(audio.seeks, 1, 'still exactly one seek (the view is past onboarding: no skip button, no rewind)');
+});
+
+test('skip-seek-is-deferred-until-metadata', async () => {
+  // Same DOM failure as the unmute bug, on the reducer's one-shot
+  // `{to:'ui', op:'seek'}`: if the element has no metadata yet, Chrome may
+  // drop a direct currentTime write and start the track at 0 while the
+  // picture is already at practiceStartSec. The effect must use the deferred
+  // seek path too.
+  const audio = makeFakeAudio();
+  audio.readyState = 0; // metadata never loaded (e.g. play() still pending)
+  const { ui } = await startUnmutedPractice(audio);
+
+  ui.click('vibefit-skip');
+  assert.equal(ui.session().elapsedMs, 19650, 'the picture jumps to practiceStartSec');
+  assert.equal(audio.currentTime, 0, 'no currentTime write before metadata');
+  assert.equal(audio.seeks, 0, 'nothing was applied yet');
+  assert.equal(audio.listenerCount('loadedmetadata'), 1, 'one deferred seek is armed');
+
+  audio.readyState = 1;
+  audio.emit('loadedmetadata');
+  assert.equal(audio.currentTime, 19.65, 'the deferred skip lands at practiceStartSec');
+  assert.equal(audio.seeks, 1, 'exactly once');
+  assert.equal(audio.listenerCount('loadedmetadata'), 0, 'the listener is one-shot');
+
+  audio.emit('loadedmetadata');
+  assert.equal(audio.seeks, 1, 'a duplicate event never re-applies');
 });
 
 test('overlay-random-start-dispatches-an-unfinished-move', async () => {
@@ -1336,8 +1361,16 @@ async function mountPreviewable() {
   );
   const status = makeSessionStatus();
   const ctx = makeCtx({ sessionStatus: status });
+  // The first automatic preview needs 30 minutes of PAGE USE, so boot the
+  // page 31 minutes before the test clock: every other gate condition (8s
+  // running, idle, no break on record) is then unchanged.
+  env.setClock(START_MS - 31 * 60_000);
   env.client.apply(ctx);
   await settle(); // library hydrated
+  env.setClock(START_MS);
+  // One tick while still idle: the page really had 31 minutes of ticks since
+  // boot, but the tests below count the 8s WAITING gate from here.
+  env.timers.liveIntervals()[0].fn();
   const audio = makeFakeAudio();
   const ui = mountAudioHarness(env, commitReact, ctx, audio);
   ui.render();
@@ -1405,6 +1438,24 @@ test('preview-plays-common-preview-once', async () => {
   assert.equal(audio.plays, 2);
 });
 
+test('preview-plays-the-announcement-through-the-root-audio', async () => {
+  // The preview announcement rides the ONE shared root <audio> every view
+  // renders (the ref the wiring reads back), and its target is the short
+  // common_preview.mp3 cue — never the session track.
+  const context = await mountPreviewable();
+  const { env, audio, ui } = context;
+  enterPreview(context);
+  assert.equal(ui.viewMode(), 'preview');
+
+  const tree = ui.render();
+  assert.equal(findByType(tree, 'audio').length, 1, 'the overlay root renders exactly one <audio>');
+  assert.equal(audio.src, PREVIEW_CUE, 'and that element carries the preview cue');
+
+  const target = env.seal.audioTarget({ viewMode: 'preview', data: DATA_FIXTURE, record: { isMuted: false } });
+  assert.equal(target.src, 'vibefit-assets/audio/common_preview.mp3', 'preview audioTarget = common_preview.mp3');
+  assert.equal(audio.src, target.src, 'the shared element plays exactly that target');
+});
+
 test('preview-cancel-plays-common-skip', async () => {
   const context = await mountPreviewable();
   const { env, audio, ui } = context;
@@ -1461,11 +1512,19 @@ test('input-during-preview-dispatches-input', () => {
   const env = freshClient();
   const status = makeSessionStatus();
   const ctx = makeCtx({ sessionStatus: status });
+  // Boot 31 minutes before the test clock: the first automatic preview needs
+  // 30 minutes of page use (the boot gate).
+  env.setClock(START_MS - 31 * 60_000);
   const store = makeStore(env.seal, () => env.clockState.now);
+  env.setClock(START_MS);
   const events = recordEvents(store);
   const effects = [];
   store.onEffect((effect) => effects.push(effect));
   env.seal.wireSession(ctx, store);
+
+  // Re-anchor the reducer's tick clock at START_MS while still idle, so the
+  // 8s WAITING gate below is measured from here (the page booted 31 min ago).
+  store.dispatch({ type: 'tick', now: START_MS });
 
   // Hydrate, the AI starts thinking, 8s of ticks → the preview is up.
   let now = START_MS;

@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { loadClient } from './helpers/load-client.mjs';
 
-const { planAudioCommands, audioTarget, readAudioClockMs } = loadClient();
+const { planAudioCommands, applyCommands, audioTarget, readAudioClockMs } = loadClient();
 
 const SRC = 'vibefit-assets/audio/waist_1.mp3';
 
@@ -298,4 +298,178 @@ test('audio-continues-through-celebrating-then-releases-on-pill', () => {
   // and from a muted tail: a genuine release pauses even while muted
   const mutedRelease = planAudioCommands({ ...playing, muted: true }, audioTarget(state('pill', { isMuted: true, session: null })));
   assert.deepEqual(plain(mutedRelease), ['pause']);
+});
+
+// ── live bug: unmuting restarted the track instead of continuing in sync ──
+//
+// The pure planner already seeks only on the unmute edge; the DOM layer was
+// the failure: a seek assigned while `readyState < 1` (metadata never loaded,
+// e.g. a muted element whose play() was deferred/rejected) is silently
+// dropped by Chrome, so playback started at 0. The seek is now deferred until
+// `loadedmetadata`. A seek to 0 while the practice is underway is never
+// legitimate (v2 has no skip-to-start).
+
+test('unmute-never-seeks-to-zero', () => {
+  // Practice at 3.0s, the unmute edge; whatever the real element holds, the
+  // plan must never ask for position 0.
+  const next = { src: SRC, elapsedMs: 3000, isMuted: false, playing: true };
+  for (const currentTime of [0, 1, 10]) {
+    const cmds = planAudioCommands({ src: SRC, muted: true, paused: false, currentTime }, next);
+    const seeksToZero = [...cmds].some((cmd) => cmd && typeof cmd === 'object' && 'seek' in cmd && cmd.seek === 0);
+    assert.equal(seeksToZero, false, `element at ${currentTime}s: no seek to zero`);
+  }
+
+  // The element fell behind (silently running for part of the practice): the
+  // one unmute correction seeks to the practice clock, then plays.
+  const behind = planAudioCommands({ src: SRC, muted: true, paused: false, currentTime: 1 }, next);
+  assert.deepEqual(plain(behind), [{ setMuted: false }, { seek: 3000 }, 'play']);
+
+  // elapsedMs 0/absent is never a seek target in v2 — not even while the
+  // element has advanced (the old planner then emitted {seek:0}).
+  for (const elapsedMs of [0, undefined]) {
+    const cmds = planAudioCommands(
+      { src: SRC, muted: true, paused: false, currentTime: 10 },
+      { ...next, elapsedMs },
+    );
+    const seeks = [...cmds].filter((cmd) => cmd && typeof cmd === 'object' && 'seek' in cmd);
+    assert.deepEqual(plain(seeks), [], `elapsedMs ${String(elapsedMs)}: no positional command at all`);
+  }
+});
+
+test('muted-load-plays-when-not-ready', () => {
+  // The muted element must stay genuinely loaded and running (autoplay-exempt),
+  // so the first unmute is a correction, not a cold start. readyState < 2
+  // (nothing to play yet) is a reason to START it, like a paused element.
+  const notReady = planAudioCommands(
+    { src: SRC, muted: true, paused: false, currentTime: 3, readyState: 0 },
+    { src: SRC, elapsedMs: 3200, isMuted: true, playing: true },
+  );
+  assert.ok([...notReady].includes('play'), 'a muted element without data is (re)started');
+
+  // readyState is optional: absent defaults to 2, so the long-standing
+  // "already running" shape still emits nothing.
+  const absent = planAudioCommands(
+    { src: SRC, muted: true, paused: false, currentTime: 3 },
+    { src: SRC, elapsedMs: 3200, isMuted: true, playing: true },
+  );
+  assert.deepEqual(plain(absent), [], 'no readyState → assumed healthy, left alone');
+});
+
+// A minimal <audio> double whose `currentTime` writes are counted and whose
+// media events can be fired by hand.
+function makeSeekableAudio(readyState = 0) {
+  let time = 0;
+  let writes = 0;
+  const listeners = new Map();
+  return {
+    src: '',
+    readyState,
+    get currentTime() {
+      return time;
+    },
+    set currentTime(value) {
+      writes += 1;
+      time = Number(value) || 0;
+    },
+    get writes() {
+      return writes;
+    },
+    addEventListener(type, fn) {
+      listeners.set(type, [...(listeners.get(type) ?? []), fn]);
+    },
+    removeEventListener(type, fn) {
+      listeners.set(type, (listeners.get(type) ?? []).filter((entry) => entry !== fn));
+    },
+    load() {
+      this.readyState = 0;
+    },
+    emit(type) {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn();
+    },
+    listenerCount(type) {
+      return (listeners.get(type) ?? []).length;
+    },
+  };
+}
+
+test('pending-seek-applies-on-loadedmetadata', () => {
+  assert.equal(typeof applyCommands, 'function', 'applyCommands is exposed on __test');
+
+  // No metadata: the immediate write a browser would drop is deferred.
+  const el = makeSeekableAudio(0);
+  applyCommands(el, [{ seek: 3000 }], { src: SRC });
+  assert.equal(el.writes, 0, 'no currentTime write before metadata');
+  assert.equal(el.listenerCount('loadedmetadata'), 1, 'one deferred seek is armed');
+
+  el.readyState = 1;
+  el.emit('loadedmetadata');
+  assert.equal(el.currentTime, 3, 'the pending seek lands when metadata arrives');
+  assert.equal(el.writes, 1);
+  assert.equal(el.listenerCount('loadedmetadata'), 0, 'the listener is one-shot');
+
+  // A stray/duplicate media event must not re-apply the stale position.
+  el.emit('loadedmetadata');
+  assert.equal(el.writes, 1, 'firing the event twice applies exactly once');
+
+  // A second seek before metadata REPLACES the target; listeners never pile up.
+  el.readyState = 0;
+  applyCommands(el, [{ seek: 1000 }], { src: SRC });
+  applyCommands(el, [{ seek: 5000 }], { src: SRC });
+  assert.equal(el.listenerCount('loadedmetadata'), 1, 'repeated seeks keep one listener');
+  el.readyState = 1;
+  el.emit('loadedmetadata');
+  assert.equal(el.currentTime, 5, 'the latest target wins');
+  assert.equal(el.writes, 2);
+
+  // A new source (load) supersedes the pending seek: it must never land on
+  // the new track.
+  el.readyState = 0;
+  applyCommands(el, [{ seek: 2000 }], { src: 'vibefit-assets/audio/leg_1.mp3' });
+  applyCommands(el, ['load'], { src: 'vibefit-assets/audio/leg_1.mp3' });
+  assert.equal(el.listenerCount('loadedmetadata'), 0, 'load clears the pending seek');
+  el.readyState = 1;
+  el.emit('loadedmetadata');
+  assert.equal(el.writes, 2, 'the superseded seek never lands');
+
+  // Metadata already loaded: the seek is applied immediately (no listener).
+  const ready = makeSeekableAudio(4);
+  applyCommands(ready, [{ seek: 4200 }], { src: SRC });
+  assert.equal(ready.currentTime, 4.2);
+  assert.equal(ready.writes, 1);
+  assert.equal(ready.listenerCount('loadedmetadata'), 0);
+});
+
+test('skip-seek-pending-clears-on-source-change', () => {
+  // The reducer's one-shot skip seek uses the same deferred path as unmute.
+  // Two skips before metadata keep ONE pending value; a source change (load)
+  // must clear it so a stale skip can never land on the next track.
+  const el = makeSeekableAudio(0);
+  applyCommands(el, [{ seek: 19650 }], {}); // skip #1
+  assert.equal(el.writes, 0, 'deferred, not written');
+  assert.equal(el.listenerCount('loadedmetadata'), 1);
+
+  applyCommands(el, [{ seek: 22000 }], {}); // skip #2 before metadata
+  assert.equal(el.listenerCount('loadedmetadata'), 1, 'the newer skip replaces the pending one');
+  el.readyState = 1;
+  el.emit('loadedmetadata');
+  assert.equal(el.currentTime, 22, 'the latest skip wins');
+  assert.equal(el.writes, 1);
+
+  // Pending skip, then a new source: load() supersedes the seek.
+  el.readyState = 0;
+  applyCommands(el, [{ seek: 19650 }], {});
+  assert.equal(el.listenerCount('loadedmetadata'), 1);
+  applyCommands(el, ['load'], { src: 'vibefit-assets/audio/leg_1.mp3' });
+  assert.equal(el.listenerCount('loadedmetadata'), 0, 'the pending skip is cleared on source change');
+  el.readyState = 1;
+  el.emit('loadedmetadata');
+  assert.equal(el.writes, 1, 'the stale skip never lands on the new track');
+
+  // The new track's own skip still defers and applies at its target.
+  el.readyState = 0;
+  applyCommands(el, [{ seek: 19650 }], {});
+  el.readyState = 1;
+  el.emit('loadedmetadata');
+  assert.equal(el.currentTime, 19.65);
+  assert.equal(el.writes, 2);
 });

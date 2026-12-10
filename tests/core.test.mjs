@@ -125,12 +125,18 @@ const v2Record = (
 const FULL_LOG = { light: [L1, L2, L1, L2], medium: [M1, M2, M1], heavy: [H1, H1] };
 
 // ── shared drivers ──
-function makeState({ record, dayKey, now } = {}) {
-  return core.createInitialState({
+function makeState({ record, dayKey, now, bootAt } = {}) {
+  const created = core.createInitialState({
     record: record ?? v2Record({ dayKey: dayKey ?? dayKeyOf(now ?? T0) }),
     dayKey: dayKey ?? dayKeyOf(now ?? T0),
     now: now ?? T0,
   });
+  // The trigger-window fixtures model a DSH page that has been open well past
+  // the 30-minute boot gate (live bug: the first automatic preview popped
+  // within a minute of opening DSH because lastBreakEndAt starts at 0). Only
+  // the boot-gate tests below override `bootAt`.
+  created.bootAt = bootAt ?? (now ?? T0) - 60 * 60_000;
+  return created;
 }
 
 function step(s, event, now = T0) {
@@ -573,6 +579,55 @@ test('min-interval-boundary', () => {
   );
 });
 
+test('first-prompt-needs-30-min-since-boot', () => {
+  // Live bug: `lastBreakEndAt` starts at 0, so `now - 0 >= 30min` was true on
+  // the very first gate tick and 远眺 popped within a minute of opening DSH.
+  // A fresh page must be USED for 30 minutes before its first automatic
+  // preview; bootAt is the per-launch floor for that gate.
+  const INTERVAL = 30 * 60_000;
+  let s = makeState({ now: T0, bootAt: T0 });
+  s = hydrate(s, T0).state;
+  s = status(s, true, false, T0).state;
+  let r;
+  for (let t = T0 + 30_000; t <= T0 + INTERVAL - 1000; t += 30_000) {
+    r = tickTo(s, t);
+    s = r.state;
+    assert.equal(s.viewMode, 'pill', `${(t - T0) / 60_000} min since boot → still no preview`);
+  }
+  r = tickTo(s, T0 + INTERVAL + 1000);
+  assert.equal(r.state.viewMode, 'preview', '30:01 since boot → the preview opens');
+  assert.equal(r.state.preview.id, L1);
+});
+
+test('break-then-30-min-from-break-end', () => {
+  // After a break the interval restarts from its pill return, exactly as
+  // before — the boot floor is older and must not shorten or extend it.
+  const INTERVAL = 30 * 60_000;
+  const breakEnd = T0 - 1000;
+  let s = makeState({ now: T0, bootAt: T0 - 60 * 60_000, record: v2Record({ light: [L1], lastBreakEndAt: breakEnd }) });
+  s = hydrate(s, T0).state;
+  s = status(s, true, false, T0).state;
+  let r = tickTo(s, breakEnd + INTERVAL - 500);
+  assert.equal(r.state.viewMode, 'pill', '29:59.5 after the break ended → closed');
+  r = tickTo(r.state, breakEnd + INTERVAL);
+  assert.equal(r.state.viewMode, 'preview', '30:00 after the break ended → open');
+});
+
+test('boot-at-does-not-override-a-later-break', () => {
+  // A break that ended AFTER this page booted is the later anchor: the gate
+  // runs from the break, not from boot.
+  const INTERVAL = 30 * 60_000;
+  const bootAt = T0 - 60 * 60_000;
+  const breakEnd = T0 - 10 * 60_000;
+  let s = makeState({ now: T0, bootAt, record: v2Record({ light: [L1], lastBreakEndAt: breakEnd }) });
+  s = hydrate(s, T0).state;
+  s = status(s, true, false, T0).state;
+  let r = tickTo(s, breakEnd + INTERVAL - 500);
+  assert.equal(r.state.viewMode, 'pill', '29:59.5 since the later break → closed');
+  r = tickTo(r.state, breakEnd + INTERVAL);
+  assert.equal(r.state.viewMode, 'preview', '30:00 since the later break → open');
+});
+
 test('gate-lengths-come-from-the-library-policy', () => {
   // The wiring calls advance with `{ now }` only: every gate length comes
   // from the library's `policy` (the single source of truth), from the module
@@ -592,6 +647,7 @@ test('gate-lengths-come-from-the-library-policy', () => {
   const bare = (s, event, now, opts = {}) => core.advance(s, event, { now, random: () => 0, ...opts });
   const boot = (data, record = v2Record()) => {
     let s = core.createInitialState({ record, now: T0 });
+    s.bootAt = T0 - 60 * 60_000; // the page was opened an hour ago (trigger-window fixture)
     s = bare(s, { type: 'hydrate', data }, T0).state;
     return bare(s, { type: 'session-status', running: true }, T0).state;
   };
@@ -1498,6 +1554,7 @@ test('reducer-consumes-the-shipped-library', () => {
   const data = JSON.parse(readFileSync(new URL('../data/exercises.json', import.meta.url), 'utf8'));
   const run = (s, event, now) => core.advance(s, event, { now, random: () => 0 });
   let s = core.createInitialState({ now: T0 });
+  s.bootAt = T0 - 60 * 60_000; // an already-open page: only the gate lengths matter here
   s = run(s, { type: 'hydrate', data }, T0).state;
   s = run(s, { type: 'session-status', running: true }, T0).state;
   let r;

@@ -154,6 +154,7 @@ window.__ModuleLoader__.load({
         pending: false, // any session pendingInteraction (approval)
         lastInputAt: now,
         lastTickAt: now, // last tick's now — ticks are the only clock for accumulation
+        bootAt: now, // per-launch floor for the FIRST automatic prompt (never persisted)
         waitMs: 0, // accumulated while anyRunning
         idleMs: 0, // accumulated while all-idle (hysteresis hold)
         turnOver: false, // an all-idle hold > hysteresisMs happened since last running
@@ -552,7 +553,12 @@ window.__ModuleLoader__.load({
             s.visible &&
             !s.triggeredThisTurn &&
             s.data !== null &&
-            now - s.record.lastBreakEndAt >= intervalMs
+            // The FIRST automatic prompt needs 30 minutes of this DSH page's
+            // life: `lastBreakEndAt` starts at 0, so gating on it alone let
+            // the very first tick pop 远眺 a minute after launch. After a
+            // break, the later stamp is the anchor (bootAt is per-launch and
+            // is never persisted).
+            now - Math.max(s.record.lastBreakEndAt, Number.isFinite(s.bootAt) ? s.bootAt : now) >= intervalMs
           ) {
             const id = pickUnfinished(s, s.data, random);
             if (id) {
@@ -846,6 +852,9 @@ window.__ModuleLoader__.load({
       const pMuted = !!prev.muted;
       const nMuted = !!next.isMuted;
       const currentTime = Number(prev.currentTime) || 0;
+      // `readyState` is optional: absent means "assume healthy" (2), so the
+      // long-standing fake shapes keep their behavior.
+      const readyState = Number.isFinite(prev.readyState) ? prev.readyState : 2;
       const elapsedMs = Number(next.elapsedMs) || 0;
       const elapsedSec = elapsedMs / 1000;
 
@@ -883,7 +892,9 @@ window.__ModuleLoader__.load({
       // paused for the whole muted session and the first unmute had to
       // cold-start it.
       if (nMuted) {
-        if (!spent && (loaded || prev.paused)) cmds.push('play');
+        // A muted element that lost its data (readyState < HAVE_CURRENT_DATA)
+        // is not really running: start it so it stays loaded and in sync.
+        if (!spent && (loaded || prev.paused || readyState < 2)) cmds.push('play');
         return cmds;
       }
 
@@ -897,7 +908,10 @@ window.__ModuleLoader__.load({
       const drift = Math.abs(currentTime - elapsedSec);
       const becameUnmuted = pMuted && !nMuted;
       const positioned = !next.freeRunning;
-      if (becameUnmuted && positioned && drift > driftSec) {
+      // A v2 practice has no skip-to-start: elapsedMs 0/absent is never a
+      // legitimate seek target (the old planner emitted {seek:0} when the
+      // element had advanced but the surface clock was still 0).
+      if (becameUnmuted && positioned && elapsedMs > 0 && drift > driftSec) {
         cmds.push({ seek: elapsedMs });
         cmds.push('play');
         return cmds;
@@ -3407,10 +3421,56 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // A seek assigned before the element has metadata (`readyState < 1`) may
+    // be silently dropped by Chrome, and playback then starts at 0 — the live
+    // "unmute restarts the track" bug. Defer such a seek until the one-shot
+    // `loadedmetadata`, keeping at most one pending target/handler per element
+    // (no DOM attribute, no listener pile-up).
+    const pendingSeeks = new WeakMap(); // element → target seconds
+    const pendingSeekHandlers = new WeakMap(); // element → its loadedmetadata handler
+
+    function clearPendingSeek(el) {
+      const handler = pendingSeekHandlers.get(el);
+      if (handler) {
+        pendingSeekHandlers.delete(el);
+        if (typeof el.removeEventListener === 'function') el.removeEventListener('loadedmetadata', handler);
+      }
+      pendingSeeks.delete(el);
+    }
+
+    function applySeek(el, sec) {
+      const target = Number(sec);
+      if (!Number.isFinite(target)) return;
+      if (Number(el.readyState) >= 1 || typeof el.addEventListener !== 'function') {
+        clearPendingSeek(el);
+        el.currentTime = Math.max(0, target);
+        return;
+      }
+      // No metadata yet: remember the latest target and apply it once, when
+      // the media element is actually seekable.
+      pendingSeeks.set(el, target);
+      const handler = () => {
+        if (pendingSeekHandlers.get(el) !== handler) return; // superseded
+        const pending = pendingSeeks.get(el);
+        pendingSeekHandlers.delete(el);
+        pendingSeeks.delete(el);
+        if (typeof el.removeEventListener === 'function') el.removeEventListener('loadedmetadata', handler);
+        if (Number.isFinite(pending)) el.currentTime = Math.max(0, pending);
+      };
+      const previous = pendingSeekHandlers.get(el);
+      if (previous && typeof el.removeEventListener === 'function') {
+        el.removeEventListener('loadedmetadata', previous);
+      }
+      pendingSeekHandlers.set(el, handler);
+      el.addEventListener('loadedmetadata', handler);
+    }
+
     function applyCommands(el, cmds, next) {
       if (!el) return;
       for (const cmd of cmds) {
         if (cmd === 'load') {
+          // A new source supersedes any seek still waiting for metadata.
+          clearPendingSeek(el);
           el.src = next.src;
           el.load();
         } else if (cmd === 'play') {
@@ -3419,7 +3479,7 @@ window.__ModuleLoader__.load({
         } else if (cmd === 'pause') {
           el.pause();
         } else if (cmd && typeof cmd === 'object') {
-          if ('seek' in cmd) el.currentTime = Number(cmd.seek) / 1000;
+          if ('seek' in cmd) applySeek(el, Number(cmd.seek) / 1000);
           else if ('setMuted' in cmd) el.muted = cmd.setMuted;
           else if ('setLoop' in cmd) el.loop = cmd.setLoop;
         }
@@ -3607,16 +3667,20 @@ window.__ModuleLoader__.load({
         // listeners re-render — so the planner's steady state never has to
         // seek (the prototype's syncMasterAudioElementToTimeline does the same
         // on skip; a muted element is seeked too — inaudible, and it keeps
-        // picture and sound aligned for the unmute). Bound to the store (it
-        // dies with the plugin), not the host.
+        // picture and sound aligned for the unmute). The seek goes through
+        // `applyCommands`, i.e. the same deferred path as the unmute
+        // correction: with no metadata a direct `currentTime` write may be
+        // dropped by Chrome and the track starts at 0 while the picture is
+        // already at practiceStartSec. Bound to the store (it dies with the
+        // plugin), not the host.
         store.onEffect((effect) => {
           const el = audioHolder.el;
           if (!el || effect.to !== 'ui' || effect.op !== 'seek') return;
           try {
-            el.currentTime = (Number(effect.elapsedMs) || 0) / 1000;
+            applyCommands(el, [{ seek: Number(effect.elapsedMs) || 0 }], {});
           } catch {
-            // element not seekable yet (no metadata): the clock simply stays
-            // on the wall clock until the element is healthy and in window
+            // element not seekable yet: the deferred path applies the seek on
+            // `loadedmetadata`; meanwhile the clock stays on the wall clock
           }
         });
         boot(ctx, store);
@@ -3646,6 +3710,7 @@ window.__ModuleLoader__.load({
         wireSession,
         boot,
         planAudioCommands,
+        applyCommands,
         audioTarget,
         readAudioClockMs,
         GifFramePlanner,
