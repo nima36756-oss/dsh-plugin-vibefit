@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-vibefit",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Waiting-window desk relaxation coach for DeepSeek Harness (shell.overlay)",
   "type": "module",
   "main": "./index.js",
