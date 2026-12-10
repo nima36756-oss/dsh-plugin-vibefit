@@ -13,12 +13,14 @@
 
 ## 安装
 
-在 DeepSeek Harness 的 **Plugins 页 → Add plugin** 中安装：
+在 DeepSeek Harness 的 **Plugins 页 → Add plugin** 中粘贴以下任一形式：
 
-- 输入包名 `dsh-plugin-vibefit`；或
-- 直接指向本仓库 / 本地目录。
+- GitHub 简写：`github:nima36756-oss/dsh-plugin-vibefit`
+- 仓库地址：`https://github.com/nima36756-oss/dsh-plugin-vibefit`
+- 本地目录（已克隆时）：指向本目录的绝对路径
+- 发布到 npm 后，也可直接输入包名 `dsh-plugin-vibefit`
 
-安装后在插件列表中启用即可，无需额外配置或 API Key。
+需要固定版本时在简写后加 `#v1.0.0`（对应本仓库的 tag）。安装后在插件列表中启用即可，无需额外配置或 API Key。
 
 ## 用法
 
