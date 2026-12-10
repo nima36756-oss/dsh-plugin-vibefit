@@ -198,6 +198,15 @@ function enterPreview({ record, now = T0, data = FIX } = {}) {
   return { state: s, enteredAt };
 }
 
+// End the current turn and start a fresh one: an all-idle hold > hysteresis
+// releases the one-pop-per-turn lock without touching the trigger anchor.
+function releaseTurn(s, at) {
+  s = status(s, false, false, at).state;
+  s = tickTo(s, at + 1500).state;
+  assert.equal(s.triggeredThisTurn, false, 'driver: the idle hold released the turn lock');
+  return status(s, true, false, at + 1500).state;
+}
+
 // ═══════════════════════════  trigger window → preview  ═══════════════════════════
 
 test('preview-enters-after-gate-not-practice', () => {
@@ -223,7 +232,10 @@ test('preview-enters-after-gate-not-practice', () => {
   assert.equal(r.state.triggeredThisTurn, true, 'the pop consumes the turn lock');
   assert.equal(r.state.session, null, 'no practice session yet');
   assert.equal(starts(r).length, 0, 'no ui:start on the trigger');
-  assert.equal(r.effects.length, 0, 'entering the preview emits nothing: the state change is the signal');
+  const triggerPut = puts(r);
+  assert.equal(triggerPut.length, 1, 'entering the preview persists the cooldown start');
+  assert.equal(triggerPut[0].record.lastBreakEndAt, T0 + 8500, 'stamped at the trigger tick');
+  assert.equal(r.effects.length, 1, 'the trigger emits only that store put');
 });
 
 test('typing-resets-idle-window', () => {
@@ -275,7 +287,8 @@ test('hidden-page-never-triggers', () => {
 });
 
 test('one-pop-per-turn', () => {
-  // lock held until ALL sessions idle >1s; a fresh turn may then pop again.
+  // lock held until ALL sessions idle >1s; a fresh turn may then pop again —
+  // once the 30-minute cooldown that started at the first trigger has passed.
   let s = makeState({ now: T0 });
   let r = hydrate(s, T0);
   s = r.state;
@@ -315,6 +328,14 @@ test('one-pop-per-turn', () => {
     if (entered(r, s, 'preview')) pops += 1;
     s = r.state;
   }
+  assert.equal(pops, 1, 'a fresh turn inside the 30-minute cooldown does not pop');
+
+  // The first trigger was at T0+8000 (the 8s wait gate): due at 30:00, open
+  // at 30:01.
+  r = tickTo(s, T0 + 30 * 60_000 + 9000);
+  assert.equal(entered(r, s, 'preview'), true, 'the next turn may pop once the cooldown elapsed');
+  assert.equal(r.state.triggeredThisTurn, true);
+  pops += 1;
   assert.equal(pops, 2, 'the next turn may pop once more');
 });
 
@@ -546,8 +567,9 @@ test('status-jitter-keeps-lock', () => {
 // ═══════════════════════════  min-break interval / quotas  ═══════════════════════════
 
 test('min-interval-boundary', () => {
-  // Review Focus 2: the interval runs from the last break's pill return —
-  // 29:59 at the gate tick blocks, 30:00 (inclusive) and 30:01 let it pop.
+  // Review Focus 2: the interval runs from the last trigger (the preview that
+  // opened) — 29:59 at the gate tick blocks, 30:00 (inclusive) and 30:01 let
+  // it pop.
   const INTERVAL = 30 * 60_000;
   const GATE = T0 + 8000; // the first tick where waitMs ≥ 8s: every other gate condition holds
   const runTo = (lastBreakEndAt, until = GATE) => {
@@ -557,7 +579,8 @@ test('min-interval-boundary', () => {
     let r;
     for (let t = T0 + 500; t <= until; t += 500) {
       r = tickTo(s, t);
-      assert.equal(puts(r).length + starts(r).length + skipAudios(r).length, 0, 'a gated tick emits nothing');
+      if (r.state.viewMode !== 'preview') assert.equal(r.effects.length, 0, 'a gated tick emits nothing');
+      else assert.equal(puts(r).length, 1, 'the pop persists the cooldown start');
       s = r.state;
     }
     return s;
@@ -599,23 +622,176 @@ test('first-prompt-needs-30-min-since-boot', () => {
   assert.equal(r.state.preview.id, L1);
 });
 
-test('break-then-30-min-from-break-end', () => {
-  // After a break the interval restarts from its pill return, exactly as
-  // before — the boot floor is older and must not shorten or extend it.
+test('trigger-stamps-the-cooldown-and-persists-it', () => {
+  // The 30-minute clock starts when the preview is shown, not when the break
+  // is finished: the trigger tick stamps lastBreakEndAt and persists it so a
+  // restart cannot forget the cooldown.
+  let s = makeState({ now: T0 });
+  s = hydrate(s, T0).state;
+  s = status(s, true, false, T0).state;
+  let r;
+  for (let t = T0 + 500; t <= T0 + 8000; t += 500) {
+    r = tickTo(s, t);
+    s = r.state;
+  }
+  const TRIGGER = T0 + 8000; // the 8s wait gate opens the preview
+  assert.equal(s.viewMode, 'preview', 'the gate opened the preview');
+  const putFX = puts(r);
+  assert.equal(putFX.length, 1, 'entering the preview emits exactly one store put');
+  assert.equal(putFX[0].record.lastBreakEndAt, TRIGGER, 'the trigger tick is the anchor');
+  assert.equal(s.record.lastBreakEndAt, TRIGGER, 'the in-memory record carries the same anchor');
+  assert.deepEqual(plain(putFX[0].record), plain(s.record), 'the put carries the trigger-stamped record');
+  assert.equal(r.effects.length, 1, 'the trigger emits nothing but the store put');
+});
+
+test('dismissed-preview-still-blocks-for-30-minutes', () => {
+  // The user says "no, thanks" to the preview: the break never happens, but
+  // the clock started at the trigger, so the next prompt waits 30 minutes.
   const INTERVAL = 30 * 60_000;
-  const breakEnd = T0 - 1000;
+  const TRIGGER = T0 + 8000; // the 8s wait gate opens the preview
+  let s = makeState({ now: T0 });
+  s = hydrate(s, T0).state;
+  s = status(s, true, false, T0).state;
+  let r;
+  for (let t = T0 + 500; t <= TRIGGER; t += 500) {
+    r = tickTo(s, t);
+    s = r.state;
+  }
+  assert.equal(s.viewMode, 'preview');
+
+  r = step(s, { type: 'input' }, TRIGGER + 1000);
+  s = r.state;
+  assert.equal(s.viewMode, 'pill', 'the input dismissed the preview');
+  assert.equal(s.record.lastBreakEndAt, TRIGGER, 'dismissing does not move the anchor');
+
+  s = releaseTurn(s, TRIGGER + 1000);
+  r = tickTo(s, TRIGGER + INTERVAL - 1000); // 29:59 after the trigger
+  assert.equal(r.state.viewMode, 'pill', '29:59 after the trigger → still blocked');
+  assert.equal(puts(r).length, 0, 'no cooldown put while blocked');
+  r = tickTo(r.state, TRIGGER + INTERVAL + 1000); // 30:01 after the trigger
+  assert.equal(r.state.viewMode, 'preview', '30:01 after the trigger → open');
+});
+
+test('abandoned-practice-still-blocks-for-30-minutes', () => {
+  // Starting and then abandoning the practice (no credit) still waits the
+  // full 30 minutes from the preview trigger.
+  const INTERVAL = 30 * 60_000;
+  const TRIGGER = T0 + 8000; // the 8s wait gate opens the preview
+  let s = makeState({ now: T0 });
+  s = hydrate(s, T0).state;
+  s = status(s, true, false, T0).state;
+  let r;
+  for (let t = T0 + 500; t <= TRIGGER; t += 500) {
+    r = tickTo(s, t);
+    s = r.state;
+  }
+  assert.equal(s.viewMode, 'preview');
+
+  r = step(s, { type: 'start', id: L1 }, TRIGGER);
+  s = r.state;
+  assert.equal(s.viewMode, 'practice');
+  r = tickTo(s, TRIGGER + 5000);
+  s = r.state;
+  assert.equal(s.session.elapsedMs, 5000, 'the practice advanced a few seconds');
+  r = step(s, { type: 'close' }, TRIGGER + 5000);
+  s = r.state;
+  assert.equal(s.viewMode, 'pill', 'the abandoned practice closed to the pill');
+  assert.equal(s.session, null);
+  assert.deepEqual(plain(s.record.completedByTier), emptyTiers(), 'no credit');
+  assert.equal(s.record.lastBreakEndAt, TRIGGER, 'abandoning does not move the trigger anchor');
+
+  s = releaseTurn(s, TRIGGER + 5000);
+  r = tickTo(s, TRIGGER + INTERVAL - 1000); // 29:59 after the trigger
+  assert.equal(r.state.viewMode, 'pill', '29:59 after the trigger → still blocked');
+  assert.equal(puts(r).length, 0, 'no cooldown put while blocked');
+  r = tickTo(r.state, TRIGGER + INTERVAL + 1000); // 30:01 after the trigger
+  assert.equal(r.state.viewMode, 'preview', '30:01 after the trigger → open');
+});
+
+test('finishing-a-break-does-not-extend-the-cooldown', () => {
+  // Trigger at T, finish at T+80s: the next prompt is due at T+30:00, not at
+  // T+31:20 — finishing must not move the anchor forward.
+  const INTERVAL = 30 * 60_000;
+  const TRIGGER = T0 + 8000; // the 8s wait gate opens the preview
+  let s = makeState({ now: T0 });
+  s = hydrate(s, T0).state;
+  s = status(s, true, false, T0).state;
+  let r;
+  for (let t = T0 + 500; t <= TRIGGER; t += 500) {
+    r = tickTo(s, t);
+    s = r.state;
+  }
+  assert.equal(s.viewMode, 'preview');
+
+  r = step(s, { type: 'start', id: L1 }, TRIGGER);
+  s = r.state;
+  const COMPLETE_AT = TRIGGER + 80_000;
+  r = tickTo(s, COMPLETE_AT); // 80s of practice: past L1's 48s bell
+  assert.equal(r.state.viewMode, 'celebrating');
+  s = r.state;
+  r = tickTo(s, COMPLETE_AT + 900); // past the 850ms celebration window
+  assert.equal(r.state.viewMode, 'pill');
+  assert.deepEqual(plain(r.state.record.completedByTier.light), [L1], 'the break is credited');
+  assert.equal(r.state.record.lastBreakEndAt, TRIGGER, 'finishing did not move the trigger anchor');
+  assert.equal(puts(r)[0].record.lastBreakEndAt, TRIGGER, 'the completion put keeps the trigger anchor');
+
+  s = releaseTurn(r.state, COMPLETE_AT + 900);
+  r = tickTo(s, TRIGGER + INTERVAL - 1000); // 29:59 after the trigger
+  assert.equal(r.state.viewMode, 'pill', '29:59 after the trigger → still blocked');
+  r = tickTo(r.state, TRIGGER + INTERVAL + 1000); // 30:01 after the trigger
+  assert.equal(r.state.viewMode, 'preview', '30:01 after the trigger → open (not after the finish)');
+});
+
+test('manual-start-stamps-the-cooldown', () => {
+  // A manual Hub start is a trigger too: it starts the same 30-minute
+  // cooldown as the automatic preview, so finishing or abandoning it does not
+  // allow the next automatic prompt to pop immediately.
+  const INTERVAL = 30 * 60_000;
+  let s = makeState({ now: T0 });
+  s = hydrate(s, T0).state;
+  s = step(s, { type: 'toggle-hub' }, T0).state;
+  let r = step(s, { type: 'start', id: L1 }, T0);
+  s = r.state;
+  assert.equal(s.viewMode, 'practice', 'the manual start begins the practice');
+  const putFX = puts(r);
+  assert.equal(putFX.length, 1, 'the manual start persists exactly one record');
+  assert.equal(putFX[0].record.lastBreakEndAt, T0, 'at the manual start');
+  assert.equal(s.record.lastBreakEndAt, T0, 'the in-memory anchor is the manual start');
+
+  r = tickTo(s, T0 + 5000); // a few seconds of practice
+  s = r.state;
+  assert.equal(s.session.elapsedMs, 5000);
+  r = step(s, { type: 'close' }, T0 + 5000); // abandoned, no credit
+  s = r.state;
+  assert.equal(s.viewMode, 'pill');
+  assert.equal(s.record.lastBreakEndAt, T0, 'closing does not move the anchor');
+  s = releaseTurn(s, T0 + 5000);
+
+  r = tickTo(s, T0 + INTERVAL - 1000); // 29:59 after the manual start
+  assert.equal(r.state.viewMode, 'pill', '29:59 after the manual start → blocked');
+  assert.equal(puts(r).length, 0, 'no cooldown put while blocked');
+  r = tickTo(r.state, T0 + INTERVAL + 1000); // 30:01 after the manual start
+  assert.equal(r.state.viewMode, 'preview', '30:01 after the manual start → open');
+});
+
+test('break-then-30-min-from-trigger', () => {
+  // After a break the interval restarts from its trigger (the preview that
+  // opened), exactly as before — the boot floor is older and must not shorten
+  // or extend it.
+  const INTERVAL = 30 * 60_000;
+  const breakEnd = T0 - 1000; // the trigger stamp of the last break
   let s = makeState({ now: T0, bootAt: T0 - 60 * 60_000, record: v2Record({ light: [L1], lastBreakEndAt: breakEnd }) });
   s = hydrate(s, T0).state;
   s = status(s, true, false, T0).state;
   let r = tickTo(s, breakEnd + INTERVAL - 500);
-  assert.equal(r.state.viewMode, 'pill', '29:59.5 after the break ended → closed');
+  assert.equal(r.state.viewMode, 'pill', '29:59.5 after the trigger → closed');
   r = tickTo(r.state, breakEnd + INTERVAL);
-  assert.equal(r.state.viewMode, 'preview', '30:00 after the break ended → open');
+  assert.equal(r.state.viewMode, 'preview', '30:00 after the trigger → open');
 });
 
 test('boot-at-does-not-override-a-later-break', () => {
-  // A break that ended AFTER this page booted is the later anchor: the gate
-  // runs from the break, not from boot.
+  // A break triggered AFTER this page booted is the later anchor: the gate
+  // runs from the trigger, not from boot.
   const INTERVAL = 30 * 60_000;
   const bootAt = T0 - 60 * 60_000;
   const breakEnd = T0 - 10 * 60_000;
@@ -697,12 +873,16 @@ test('hub-manual-start-bypasses-interval-and-quota', () => {
   assert.equal(r.state.session.id, H1);
   assert.equal(r.state.session.elapsedMs, 0);
   assert.deepEqual(plain(starts(r)), [{ to: 'ui', op: 'start', id: H1, elapsedMs: 0 }]);
-  assert.equal(puts(r).length, 0, 'starting a session emits no store put');
+  const startPut = puts(r);
+  assert.equal(startPut.length, 1, 'the manual start persists the refreshed cooldown');
+  assert.equal(startPut[0].record.lastBreakEndAt, T0 + 13_000, 'the manual start is the new anchor');
   assert.equal(r.state.triggeredThisTurn, true, 'a manual session also consumes the turn lock');
   s = r.state;
 
-  // Completing it is still a break, over quota or not (R18): stamped and
-  // logged exactly once — a third heavy entry the picker then never extends.
+  // Completing it is still a break, over quota or not (R18): the tier log is
+  // committed exactly once — a third heavy entry the picker then never
+  // extends. The manual start already refreshed the 30-minute anchor, and
+  // finishing does not move it again.
   r = tickTo(s, T0 + 73_000); // one jump past bellDoneAtSec
   assert.equal(r.state.viewMode, 'celebrating');
   assert.equal(puts(r).length, 0);
@@ -712,7 +892,7 @@ test('hub-manual-start-bypasses-interval-and-quota', () => {
   const putFX = puts(r);
   assert.equal(putFX.length, 1, 'exactly one put at the pill return');
   assert.deepEqual(plain(putFX[0].record.completedByTier.heavy), [H1, H1, H1], 'the manual over-quota break is logged');
-  assert.equal(putFX[0].record.lastBreakEndAt, T0 + 74_000, 'the manual break restarts the interval');
+  assert.equal(putFX[0].record.lastBreakEndAt, T0 + 13_000, 'finishing does not move the manual-start anchor');
   assert.equal(core.pickUnfinished(r.state, FIX, () => 0), null, '…and the picker has nothing left to give');
 });
 
@@ -795,7 +975,7 @@ test('tick-with-audio-ms-slaves-elapsed', () => {
   assert.equal(r.state.viewMode, 'pill');
   assert.equal(puts(r).length, 1, 'exactly one put, at the pill return');
   assert.deepEqual(plain(puts(r)[0].record.completedByTier.light), [L1]);
-  assert.equal(puts(r)[0].record.lastBreakEndAt, T0 + 4900, 'the interval starts at the pill return');
+  assert.equal(puts(r)[0].record.lastBreakEndAt, T0, 'the manual start was the trigger; finishing does not move it');
 });
 
 test('tick-with-invalid-audio-ms-falls-back-to-wall-clock', () => {
@@ -828,7 +1008,7 @@ test('approval-at-zero-single-credit', () => {
   results.push(r);
   s = r.state;
   assert.equal(r.state.session.credited, false);
-  assert.equal(countEffects(results, (e) => e.to === 'store'), 0);
+  assert.equal(countEffects(results, (e) => e.to === 'store'), 1, 'the manual start persisted the cooldown');
 
   r = status(s, true, true, T0 + L1_END_MS - 100); // approval opens at the boundary
   results.push(r);
@@ -836,7 +1016,7 @@ test('approval-at-zero-single-credit', () => {
   r = tickTo(s, T0 + L1_END_MS + 400); // frozen just short of zero
   results.push(r);
   s = r.state;
-  assert.equal(countEffects(results, (e) => e.to === 'store'), 0, 'pending at boundary → no credit yet');
+  assert.equal(countEffects(results, (e) => e.to === 'store'), 1, 'pending at boundary → no completion put yet');
 
   r = status(s, true, false, T0 + L1_END_MS + 400); // closed…
   results.push(r);
@@ -851,7 +1031,7 @@ test('approval-at-zero-single-credit', () => {
   r = tickTo(s, T0 + L1_END_MS + 900); // crosses zero on the first live tick
   results.push(r);
   s = r.state;
-  assert.equal(countEffects(results, (e) => e.to === 'store' && e.op === 'put'), 0, 'recognized, not yet committed');
+  assert.equal(countEffects(results, (e) => e.to === 'store' && e.op === 'put'), 1, 'recognized, not yet committed (only the start put exists)');
   assert.equal(countEffects(results, (e) => e.to === 'ui' && e.op === 'auto-close'), 1, 'exactly one auto-close');
   assert.equal(s.viewMode, 'celebrating');
   assert.equal(r.state.session.credited, true);
@@ -861,7 +1041,7 @@ test('approval-at-zero-single-credit', () => {
     results.push(r);
     s = r.state;
   }
-  assert.equal(countEffects(results, (e) => e.to === 'store' && e.op === 'put'), 1, 'exactly one put, at the pill return');
+  assert.equal(countEffects(results, (e) => e.to === 'store' && e.op === 'put'), 2, 'exactly two puts: the start and the one completion');
   assert.equal(countEffects(results, (e) => e.to === 'ui' && e.op === 'auto-close'), 1, 'still exactly one auto-close');
   assert.equal(s.viewMode, 'pill');
   assert.equal(s.record.completedByTier.light.filter((id) => id === L1).length, 1, 'the exercise is listed once');
@@ -877,6 +1057,7 @@ test('complete-records-id-once-and-autocloses', () => {
   results.push(r);
   s = r.state;
   const PRACTICE_AT = T0 + 18_000; // preview opens at 8.0s, practice at 18.0s
+  const TRIGGER_AT = T0 + 8000;
   for (let t = T0 + 500; t <= PRACTICE_AT; t += 500) {
     r = tickTo(s, t);
     results.push(r);
@@ -884,7 +1065,7 @@ test('complete-records-id-once-and-autocloses', () => {
   }
   assert.equal(s.viewMode, 'practice');
   assert.equal(s.session.id, L1);
-  assert.equal(countEffects(results, (e) => e.to === 'store'), 0, 'nothing persisted before the break is over');
+  assert.equal(countEffects(results, (e) => e.to === 'store'), 1, 'the trigger persisted the cooldown when the preview opened');
 
   r = tickTo(s, PRACTICE_AT + L1_END_MS + 1000); // one jump past bellDoneAtSec
   results.push(r);
@@ -906,29 +1087,33 @@ test('complete-records-id-once-and-autocloses', () => {
   const putFX = puts(r);
   assert.equal(putFX.length, 1, 'exactly one put, when the card returns to the pill');
   assert.deepEqual(plain(putFX[0].record.completedByTier.light), [L1], 'credit recorded, the id listed once');
-  assert.equal(putFX[0].record.lastBreakEndAt, PRACTICE_AT + L1_END_MS + 2000);
+  assert.equal(putFX[0].record.lastBreakEndAt, TRIGGER_AT, 'the cooldown anchor is the preview trigger');
 
   r = tickTo(r.state, PRACTICE_AT + L1_END_MS + 3000);
   results.push(r);
-  assert.equal(countEffects(results, (e) => e.to === 'store' && e.op === 'put'), 1, 'credit persists exactly once across the whole flow');
+  assert.equal(countEffects(results, (e) => e.to === 'store' && e.op === 'put'), 2, 'exactly two puts: the trigger and the completion');
   assert.equal(countEffects(results, (e) => e.to === 'ui' && e.op === 'auto-close'), 1);
 });
 
-test('completion-records-tier-and-timestamp', () => {
-  // The credit lands under the exercise's own tier and the break timestamp
-  // is the pill return — the end of the celebration — not the hold's end.
+test('completion-records-tier-and-manual-start-stamps', () => {
+  // The credit lands under the exercise's own tier. A manual hub start is a
+  // trigger too: it stamps the cooldown at the start, and finishing the break
+  // does not move that anchor.
   let s = makeState({ now: T0 });
   s = hydrate(s, T0).state;
   s = step(s, { type: 'toggle-hub' }, T0).state;
   let r = step(s, { type: 'start', id: H1 }, T0);
   s = r.state;
-  assert.equal(r.state.record.lastBreakEndAt, 0);
+  const startPut = puts(r);
+  assert.equal(startPut.length, 1, 'the manual start persists the cooldown');
+  assert.equal(startPut[0].record.lastBreakEndAt, T0, 'the anchor is the manual start');
+  assert.equal(r.state.record.lastBreakEndAt, T0);
 
   const crossing = T0 + 60_000; // past bellDoneAtSec (50s)
   r = tickTo(s, crossing);
   assert.equal(r.state.viewMode, 'celebrating');
   assert.equal(puts(r).length, 0, 'nothing persisted at the hold end');
-  assert.equal(r.state.record.lastBreakEndAt, 0);
+  assert.equal(r.state.record.lastBreakEndAt, T0);
   s = r.state;
   r = tickTo(s, crossing + 500);
   assert.equal(r.state.viewMode, 'celebrating');
@@ -946,7 +1131,7 @@ test('completion-records-tier-and-timestamp', () => {
       version: 2,
       dayKey: DAY,
       completedByTier: { light: [], medium: [], heavy: [H1] },
-      lastBreakEndAt: firstReturn,
+      lastBreakEndAt: T0,
       isMuted: true,
     },
   );
@@ -963,31 +1148,7 @@ test('completion-records-tier-and-timestamp', () => {
   assert.equal(r.state.viewMode, 'pill');
   assert.equal(puts(r).length, 1, 'exactly one put for the second break');
   assert.deepEqual(plain(puts(r)[0].record.completedByTier.heavy), [H1, H1], 'a re-do is logged, not deduped');
-  assert.equal(puts(r)[0].record.lastBreakEndAt, returned, '…and the interval restarts from this return');
-  s = r.state;
-
-  // The stamp is live: the automatic preview stays closed until 30 minutes
-  // after that return. The manual start consumed the turn lock, which only
-  // an all-idle hold after a running period releases — so run a short turn
-  // first; the interval is then the only gate left.
-  s = status(s, true, false, returned).state; // a turn runs…
-  s = status(s, false, false, returned).state; // …and ends
-  s = tickTo(s, returned + 1500).state; // all-idle > 1s
-  assert.equal(s.triggeredThisTurn, false, 'lock released by the idle hold');
-  s = status(s, true, false, returned + 1500).state; // a fresh turn
-  let last;
-  for (let t = returned + 2000; t <= returned + 12_500; t += 500) {
-    last = tickTo(s, t);
-    assert.equal(last.state.viewMode, 'pill', 'inside the interval: no preview');
-    s = last.state;
-  }
-  assert.equal(last.state.waitMs >= 8000, true, 'every other gate condition was satisfied');
-  const due = returned + 30 * 60_000;
-  last = tickTo(s, due - 500);
-  assert.equal(last.state.viewMode, 'pill', '29:59.5 after the return → still closed');
-  last = tickTo(last.state, due);
-  assert.equal(last.state.viewMode, 'preview', '30:00 after the return → the gate opens again');
-  assert.equal(last.state.preview.id, L1, '…with the next eligible exercise, not the heavy one just done');
+  assert.equal(puts(r)[0].record.lastBreakEndAt, firstReturn, '…and the second manual start is the newer anchor');
 });
 
 test('start-during-celebrating-commits-the-finished-break', () => {
@@ -1008,7 +1169,7 @@ test('start-during-celebrating-commits-the-finished-break', () => {
   const putFX = puts(r);
   assert.equal(putFX.length, 1, 'the finished break is committed exactly once');
   assert.deepEqual(plain(putFX[0].record.completedByTier.light), [L1]);
-  assert.equal(putFX[0].record.lastBreakEndAt, T0 + L1_END_MS + 600, 'it ended when the next break began');
+  assert.equal(putFX[0].record.lastBreakEndAt, T0 + L1_END_MS + 600, 'the new manual start refreshes the anchor in the same put');
 
   // …and it is not committed a second time as the new practice runs.
   const after = tickTo(r.state, T0 + L1_END_MS + 2000);
@@ -1032,7 +1193,7 @@ test('close-during-celebrating-keeps-credit', () => {
   const putFX = puts(r);
   assert.equal(putFX.length, 1, 'the finished break is committed once');
   assert.deepEqual(plain(putFX[0].record.completedByTier.light), [L1]);
-  assert.equal(putFX[0].record.lastBreakEndAt, T0 + L1_END_MS + 700, 'the break ended when the card was closed');
+  assert.equal(putFX[0].record.lastBreakEndAt, T0, 'the manual start anchored the cooldown; closing does not move it');
 
   // Nothing is committed a second time afterwards.
   const after = tickTo(r.state, T0 + L1_END_MS + 2000);
@@ -1061,7 +1222,7 @@ test('close-mid-practice-no-credit-lock-kept', () => {
   assert.equal(r.state.viewMode, 'pill');
   assert.equal(r.state.session, null);
   assert.deepEqual(plain(r.state.record.completedByTier), emptyTiers(), 'no credit for an aborted practice');
-  assert.equal(r.state.record.lastBreakEndAt, 0, 'an aborted practice is not a break');
+  assert.equal(r.state.record.lastBreakEndAt, T0 + 8000, 'the trigger already started the cooldown; aborting does not undo it');
   assert.equal(r.state.triggeredThisTurn, true, 'lock kept: same turn must not re-pop');
   s = r.state;
 
@@ -1281,7 +1442,9 @@ test('manual-hub-start-works-when-full', () => {
   assert.equal(r.state.session.elapsedMs, 0);
   const startFX = starts(r);
   assert.deepEqual(plain(startFX), [{ to: 'ui', op: 'start', id: M2, elapsedMs: 0 }]);
-  assert.equal(puts(r).length, 0, 'starting a session emits no store put');
+  const startPut = puts(r);
+  assert.equal(startPut.length, 1, 'the manual start persists the refreshed cooldown');
+  assert.equal(startPut[0].record.lastBreakEndAt, T0 + 1000, 'stamped at the manual start');
   assert.equal(r.state.triggeredThisTurn, true, 'a manual session also consumes the turn lock');
 });
 
@@ -1410,7 +1573,7 @@ test('clock-backwards-no-credit', () => {
   assert.equal(r.state.viewMode, 'pill', 'the celebration ended on this tick');
   r = tickTo(r.state, T0 - 3590000 + L1_END_MS + 120000);
   results.push(r);
-  assert.equal(countEffects(results, (e) => e.to === 'store' && e.op === 'put'), 1, 'one credit, no duplicate');
+  assert.equal(countEffects(results, (e) => e.to === 'store' && e.op === 'put'), 2, 'the manual start plus one credit, no duplicate');
   assert.equal(countEffects(results, (e) => e.to === 'ui' && e.op === 'auto-close'), 1, 'no duplicate auto-close');
   assert.equal(r.state.record.completedByTier.light.filter((id) => id === L1).length, 1, 'exercise credited exactly once');
 });
@@ -1558,10 +1721,13 @@ test('reducer-consumes-the-shipped-library', () => {
   s = run(s, { type: 'hydrate', data }, T0).state;
   s = run(s, { type: 'session-status', running: true }, T0).state;
   let r;
+  let triggerAt = null;
   for (let t = T0 + 500; t <= T0 + 18_000; t += 500) {
     r = run(s, { type: 'tick', now: t }, t);
     s = r.state;
+    if (s.viewMode === 'preview') triggerAt = triggerAt ?? t;
   }
+  assert.notEqual(triggerAt, null, 'the gate opened the preview');
   assert.equal(s.viewMode, 'practice', 'preview at 8s, practice at 18s on the shipped policy');
   assert.equal(s.session.id, 'walk_break', 'first light exercise (light below dailyMin)');
   const ex = data.exercises.find((e) => e.id === s.session.id);
@@ -1575,7 +1741,7 @@ test('reducer-consumes-the-shipped-library', () => {
   r = run(s, { type: 'tick', now: T0 + 18_000 + endMs + 2000 }, T0 + 18_000 + endMs + 2000);
   assert.equal(r.state.viewMode, 'pill');
   assert.deepEqual(plain(r.state.record.completedByTier), { light: ['walk_break'], medium: [], heavy: [] });
-  assert.equal(r.state.record.lastBreakEndAt, T0 + 18_000 + endMs + 2000);
+  assert.equal(r.state.record.lastBreakEndAt, triggerAt, 'the cooldown anchor is the preview trigger, not the finish');
   assert.equal(puts(r).length, 1);
 });
 

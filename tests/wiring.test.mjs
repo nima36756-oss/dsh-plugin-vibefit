@@ -1490,6 +1490,9 @@ test('preview-cancel-plays-common-skip', async () => {
   assert.equal(ui.viewMode(), 'pill', 'a skip never starts a practice');
 
   // The fallback: a cue whose `ended` never fires is released after 2.5s.
+  // The trigger started a 30-minute cooldown, so move the clock past it
+  // before asking for the next turn.
+  env.setClock(env.clockState.now + 31 * 60_000);
   nextTurn(context);
   assert.equal(audio.src, PREVIEW_CUE, 'the next preview announces again');
   const loadsAtSkip = audio.loads;
@@ -1546,8 +1549,10 @@ test('input-during-preview-dispatches-input', () => {
   assert.equal(store.getSnapshot().viewMode, 'preview', 'the preview is up');
 
   // A key while it counts down is "no, thanks": the page listener dispatches
-  // exactly `input` (the reducer owns the cancel).
+  // exactly `input` (the reducer owns the cancel). The trigger's store put
+  // was already recorded; only the cancel's answer is under test here.
   events.length = 0;
+  effects.length = 0;
   env.doc.fire('keydown');
   assert.deepEqual(plain(events), [{ type: 'input' }], 'keydown → one input event, nothing else');
   assert.deepEqual(plain(effects), [{ to: 'ui', op: 'skip-audio' }], 'the reducer answers with the skip cue');
@@ -1559,6 +1564,10 @@ test('input-during-preview-dispatches-input', () => {
   assert.equal(state.lastInputAt, now, 'the input is stamped (the idle gate restarts)');
 
   // A pointer press does the same — in the next turn, the preview pops again.
+  // The first trigger started a 30-minute cooldown: advance the test clock
+  // past it before asking for the next turn.
+  now += 31 * 60_000;
+  env.setClock(now);
   status.publish(IDLE);
   tick(6);
   status.publish(RUNNING);
